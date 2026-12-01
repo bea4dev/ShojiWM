@@ -4,10 +4,11 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
+use common::mouse::{Absolute, Button, Motion, Mouse};
 use smithay::{
-    backend::input::ButtonState,
+    backend::input::{ButtonState, InputEvent},
     input::pointer::{ButtonEvent, MotionEvent},
     reexports::wayland_server::Resource,
     utils::{Logical, Point, SERIAL_COUNTER},
@@ -28,6 +29,10 @@ const BTN_LEFT: u32 = 0x110;
 
 thread_local! {
     static EVENTS: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    /// When set, the client answers each enter as a drop target: the
+    /// surface with this id takes the drop, every other refuses it.
+    static TAKER: Cell<Option<u32>> = const { Cell::new(None) };
+    static OFFER: RefCell<Option<wl_data_offer::WlDataOffer>> = const { RefCell::new(None) };
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +46,20 @@ fn seen() -> Vec<Seen> {
     EVENTS.with(|events| events.borrow().clone())
 }
 
-fn setup() {}
+thread_local! {
+    /// The config wraps each window in a managed window with decorations,
+    /// as a desktop config does.
+    static COMPOSED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn setup() {
+    if COMPOSED.with(Cell::get) {
+        use shojiwm_rs::prelude::*;
+        COMPOSITOR
+            .window
+            .composition(|_| ManagedWindow::new().child(ClientWindow::new()));
+    }
+}
 
 /// The client's side of a drag: the seat's pointer and data device.
 struct Drag {
@@ -212,6 +230,117 @@ fn an_attached_window_follows_the_pointer_and_is_not_the_drop_target() {
     session.roundtrip();
 }
 
+fn mouse_to(session: &mut common::Session, x: f64, y: f64) {
+    session
+        .state
+        .process_input_event(InputEvent::<Mouse>::PointerMotionAbsolute {
+            event: Absolute {
+                time: 0,
+                x: x / 1024.0,
+                y: y / 768.0,
+            },
+        });
+    session.roundtrip();
+}
+
+fn mouse_by(session: &mut common::Session, dx: f64, dy: f64) {
+    session
+        .state
+        .process_input_event(InputEvent::<Mouse>::PointerMotion {
+            event: Motion { time: 1, dx, dy },
+        });
+    session.roundtrip();
+}
+
+fn mouse_button(session: &mut common::Session, pressed: bool) {
+    session
+        .state
+        .process_input_event(InputEvent::<Mouse>::PointerButton {
+            event: Button {
+                time: 2,
+                code: BTN_LEFT,
+                pressed,
+            },
+        });
+    session.roundtrip();
+}
+
+/// A client drags its only tab: the window that carries it is the window
+/// the drag starts from. Through the input path, as a mouse moves it, that
+/// window must get no enter and no drop, even while it is the only window
+/// under the pointer; the client's other window gets the drop. The client
+/// answers as a toolkit does: it refuses a drop on the window it carries,
+/// and finishes every drop it gets.
+#[test]
+fn a_window_carried_by_its_own_drag_gets_no_enter_nor_drop() {
+    carry_own_window(false);
+}
+
+#[test]
+fn a_decorated_window_carried_by_its_own_drag_gets_no_enter_nor_drop() {
+    carry_own_window(true);
+}
+
+fn carry_own_window(composed: bool) {
+    COMPOSED.with(|flag| flag.set(composed));
+    let mut session = common::Session::new(setup);
+    let (original, _) = toplevel(&mut session, "original", Some((300, 300)));
+    let (carried, carried_toplevel) = toplevel(&mut session, "carried", Some((200, 150)));
+    place(&mut session, &original, 500, 300);
+    place(&mut session, &carried, 50, 50);
+    session.state.refresh_window_decorations().unwrap();
+    session.roundtrip();
+    let original_id = Proxy::id(&original).protocol_id();
+    let carried_id = Proxy::id(&carried).protocol_id();
+    TAKER.with(|taker| taker.set(Some(original_id)));
+    let qh = session.queue.handle();
+    let seat: wl_seat::WlSeat = session.bind("wl_seat", 1);
+    seat.get_pointer(&qh, ());
+    let devices: wl_data_device_manager::WlDataDeviceManager =
+        session.bind("wl_data_device_manager", 3);
+    let device = devices.get_data_device(&seat, &qh, ());
+    let manager: xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1 =
+        session.bind("xdg_toplevel_drag_manager_v1", 1);
+
+    mouse_to(&mut session, 100.0, 100.0);
+    mouse_button(&mut session, true);
+    let Some(Seen::Button(serial)) = seen().last().cloned() else {
+        panic!("no button press reached the client: {:?}", seen());
+    };
+    let source = devices.create_data_source(&qh, ());
+    source.offer("text/plain".into());
+    source.set_actions(wl_data_device_manager::DndAction::Move);
+    let drag = manager.get_xdg_toplevel_drag(&source, &qh, ());
+    drag.attach(&carried_toplevel, 50, 50);
+    device.start_drag(Some(&source), &carried, None, serial);
+    session.roundtrip();
+
+    // The carried window stays under the pointer as it moves.
+    mouse_by(&mut session, 5.0, 5.0);
+    mouse_by(&mut session, 5.0, 5.0);
+    assert_eq!(location(&session, &carried), Point::from((60, 60)));
+    // Then over the other window, still covered by the carried one.
+    mouse_by(&mut session, 500.0, 300.0);
+    assert_eq!(location(&session, &carried), Point::from((560, 360)));
+    mouse_button(&mut session, false);
+
+    let events = seen();
+    assert!(
+        !events.contains(&Seen::DragEnter(carried_id)),
+        "the carried window got an enter: {events:?}"
+    );
+    assert!(
+        events.ends_with(&[Seen::DragEnter(original_id), Seen::Drop]),
+        "the other window gets the drop: {events:?}"
+    );
+    drag.destroy();
+    session.roundtrip();
+    if let Some(error) = session.connection.protocol_error() {
+        panic!("the client was disconnected: {error:?}");
+    }
+    TAKER.with(|taker| taker.set(None));
+}
+
 #[test]
 fn a_torn_off_window_is_placed_before_its_first_buffer() {
     let mut session = common::Session::new(setup);
@@ -274,10 +403,36 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for common::Client {
         _: &QueueHandle<Self>,
     ) {
         let seen = match event {
-            wl_data_device::Event::Enter { surface, .. } => {
-                Seen::DragEnter(surface.id().protocol_id())
+            wl_data_device::Event::Enter {
+                serial, surface, id, ..
+            } => {
+                let surface = surface.id().protocol_id();
+                if let (Some(taker), Some(offer)) = (TAKER.with(Cell::get), id) {
+                    let move_ = wl_data_device_manager::DndAction::Move;
+                    if surface == taker {
+                        offer.set_actions(move_, move_);
+                        offer.accept(serial, Some("text/plain".into()));
+                    } else {
+                        offer.set_actions(move_, wl_data_device_manager::DndAction::None);
+                        offer.accept(serial, None);
+                    }
+                    OFFER.with(|current| *current.borrow_mut() = Some(offer));
+                }
+                Seen::DragEnter(surface)
             }
-            wl_data_device::Event::Drop => Seen::Drop,
+            wl_data_device::Event::Leave => {
+                if let Some(offer) = OFFER.with(|current| current.borrow_mut().take()) {
+                    offer.destroy();
+                }
+                return;
+            }
+            wl_data_device::Event::Drop => {
+                if let Some(offer) = OFFER.with(|current| current.borrow_mut().take()) {
+                    offer.finish();
+                    offer.destroy();
+                }
+                Seen::Drop
+            }
             _ => return,
         };
         EVENTS.with(|events| events.borrow_mut().push(seen));
