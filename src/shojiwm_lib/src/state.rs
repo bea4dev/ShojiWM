@@ -569,6 +569,8 @@ pub struct ShojiWM {
     pub non_consuming_key_binding_id: Option<String>,
     /// A pointer focus refresh waits in an idle callback.
     pub pointer_focus_refresh_queued: bool,
+    /// A pointer constraint sync waits in an idle callback.
+    pub pointer_constraint_sync_queued: bool,
     /// The lid switch's last state; `None` until one reports.
     pub lid_closed: Option<bool>,
     /// Whether `lid_closed` is the state the switch came up in rather than a
@@ -2055,6 +2057,7 @@ impl ShojiWM {
             pending_tap_binding_ids: Vec::new(),
             non_consuming_key_binding_id: None,
             pointer_focus_refresh_queued: false,
+            pointer_constraint_sync_queued: false,
             lid_closed: None,
             lid_initial: false,
             lid_switch_initial_until: None,
