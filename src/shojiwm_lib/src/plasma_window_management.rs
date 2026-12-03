@@ -306,6 +306,7 @@ pub struct PlasmaWindowManagementState {
     /// Live windows in stacking order, bottom to top: the order windows are
     /// drawn in (`ShojiWM::windows_top_to_bottom`, reversed). A window not
     /// in the space yet stays on top. Clients get this as the stacking order.
+    /// Kept in that order only while a client is bound.
     handles: Vec<PlasmaWindowHandle>,
     next_internal_id: u32,
 }
@@ -386,22 +387,38 @@ impl ShojiWM {
         }
     }
 
-    /// Put the handles in the order the windows are drawn in, and tell the
-    /// clients when that changed (focus raises a window; the config's
-    /// z-index moves one). True: it changed and the clients were told.
-    fn restack_plasma_windows(&mut self) -> bool {
+    /// The handles in the order the windows are drawn in, bottom to top.
+    fn plasma_stacking_order(&self) -> Vec<PlasmaWindowHandle> {
+        // A window still in the space after its handle closed (an X11 window
+        // destroyed before it was unmapped) must not come back to the
+        // clients that were told it is gone.
         let mut order: Vec<PlasmaWindowHandle> = self
             .windows_top_to_bottom()
             .into_iter()
             .rev()
             .filter_map(|window| window.user_data().get::<PlasmaWindowHandle>().cloned())
+            .filter(|handle| !handle.is_closed())
             .collect();
-        let state = &mut self.plasma_window_management_state;
-        for handle in &state.handles {
+        for handle in &self.plasma_window_management_state.handles {
             if !order.iter().any(|candidate| candidate.same_as(handle)) {
                 order.push(handle.clone());
             }
         }
+        order
+    }
+
+    /// Put the handles in the order the windows are drawn in, and tell the
+    /// clients when that changed (focus raises a window; the config's
+    /// z-index moves one). True: it changed and the clients were told.
+    ///
+    /// Nothing to do while no client is bound: this runs after every
+    /// refresh, and a client that binds gets the order then.
+    fn restack_plasma_windows(&mut self) -> bool {
+        if self.plasma_window_management_state.managers.is_empty() {
+            return false;
+        }
+        let order = self.plasma_stacking_order();
+        let state = &mut self.plasma_window_management_state;
         let same = order.len() == state.handles.len()
             && order
                 .iter()
@@ -649,6 +666,10 @@ impl GlobalDispatch<OrgKdePlasmaWindowManagement, ()> for ShojiWM {
         let manager = data_init.init(resource, ());
         // ShojiWM has no "show desktop" mode.
         manager.show_desktop_changed(0);
+        if state.plasma_window_management_state.managers.is_empty() {
+            // Nobody kept the order while no client was bound.
+            state.plasma_window_management_state.handles = state.plasma_stacking_order();
+        }
         let state = &mut state.plasma_window_management_state;
         for handle in &state.handles {
             PlasmaWindowManagementState::announce(&manager, handle);

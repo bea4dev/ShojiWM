@@ -79,3 +79,30 @@ fn a_raised_window_is_on_top_of_the_stacking_order() {
     session.roundtrip();
     assert_eq!(stacking(), [b, a], "the raised window is on top");
 }
+
+#[test]
+fn a_client_that_binds_later_gets_the_order_windows_are_drawn_in() {
+    let mut session = common::Session::new(setup);
+    session.map_toplevel_with_buffer("a", 200, 200);
+    session.map_toplevel_with_buffer("b", 200, 200);
+    session.roundtrip();
+
+    // Raised while no client listens, so nothing keeps the order then.
+    let bottom = session
+        .state
+        .space
+        .elements()
+        .next()
+        .cloned()
+        .expect("a window in the space");
+    let raised = session.state.snapshot_window(&bottom).id;
+    session.state.space.raise_element(&bottom, true);
+    session.state.sync_taskbar_window_states();
+
+    let _manager: OrgKdePlasmaWindowManagement =
+        session.bind("org_kde_plasma_window_management", 16);
+    session.roundtrip();
+    let order = stacking();
+    assert_eq!(order.len(), 2, "both windows are in the order");
+    assert_eq!(order.last(), Some(&raised), "the raised window is on top");
+}
