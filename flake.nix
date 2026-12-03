@@ -75,6 +75,7 @@
               pipewire
               libdrm
               lcms2
+              libdisplay-info
               libxcb
               xcbUtilCursor
             ]
@@ -114,6 +115,7 @@
                 pipewire
                 libdrm
                 lcms2
+                libdisplay-info
                 dbus
                 libxcb
                 xcbUtilCursor

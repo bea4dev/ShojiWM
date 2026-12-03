@@ -55,6 +55,9 @@ tokio = { version = "1.47.1", features = ["sync", "time", "rt"] }
 # with the same build of zbus as the portal.
 zbus = { version = "5.15.0", default-features = false, features = ["tokio"] }
 lcms2 = "6"
+# Reads the monitor's make, model and serial from its EDID, as wlroots and
+# Hyprland do (see `drm_metadata::parse_edid_identity`).
+libdisplay-info = "0.3.0"
 
 [dev-dependencies]
 tokio = { version = "1.47.1", features = ["macros", "rt"] }

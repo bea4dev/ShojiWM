@@ -23,6 +23,7 @@
   pipewire,
   libdrm,
   lcms2,
+  libdisplay-info,
   dbus,
   xorg ? { },
   libxcb ? xorg.libxcb,
@@ -152,6 +153,7 @@ rustPlatform.buildRustPackage {
     pipewire
     libdrm
     lcms2
+    libdisplay-info
   ];
 
   cargoBuildFlags = [

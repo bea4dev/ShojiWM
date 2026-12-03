@@ -453,73 +453,46 @@ pub fn read_edid_hdmi_link(
     parse_edid_hdmi_link(&edid)
 }
 
-/// Make, model and serial of the display, from the EDID base block. Configs
-/// tell monitors apart by these, and `wl_output` reports them to clients.
+/// Make, model and serial of the display, in the form wlroots and Hyprland
+/// report them: both read them with libdisplay-info, as this does, so a
+/// monitor carries the same names here as there. Configs tell monitors apart
+/// by these, and `wl_output` reports them to clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EdidIdentity {
-    /// Three-letter PNP manufacturer ID, e.g. `PXO`.
+    /// The manufacturer's name (`AU Optronics`), or its three-letter PNP ID
+    /// (`PXO`) when libdisplay-info does not know it.
     pub make: String,
-    /// The monitor name descriptor, or the product code (e.g. `0x60ad`) when
-    /// there is none, as on many laptop panels.
+    /// The monitor name descriptor, or the product code (`0x60AD`) when there
+    /// is none, as on many laptop panels.
     pub model: String,
-    /// The serial string descriptor, or the serial number field when it is
-    /// not 0. Many displays put a placeholder here, so it is not unique.
+    /// The serial string descriptor, or the serial number (`0x00000001`)
+    /// when it is not 0. Many displays put a placeholder here, so it is not
+    /// unique.
     pub serial: Option<String>,
 }
 
-const EDID_HEADER: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
-const EDID_DESCRIPTOR_SERIAL: u8 = 0xff;
-const EDID_DESCRIPTOR_NAME: u8 = 0xfc;
-
-/// Parse the display's make, model and serial from the EDID base block.
+/// Parse the display's make, model and serial from an EDID.
+///
+/// libdisplay-info ends a descriptor's text at a NUL as well as at a line
+/// feed and escapes control codes, so nothing here can carry a NUL into a
+/// protocol string (which panics on send).
 pub fn parse_edid_identity(edid: &[u8]) -> Option<EdidIdentity> {
-    if edid.len() < 128 || edid[..8] != EDID_HEADER {
-        return None;
-    }
-    // Bytes 8-9: three 5-bit letters, big endian, 1 = 'A'.
-    let pnp_id = u16::from_be_bytes([edid[8], edid[9]]);
-    let make = [10, 5, 0]
-        .into_iter()
-        .map(|shift| match ((pnp_id >> shift) & 0x1f) as u8 {
-            letter @ 1..=26 => Some(char::from(b'A' + letter - 1)),
-            _ => None,
-        })
-        .collect::<Option<String>>()?;
-    let product_code = u16::from_le_bytes([edid[10], edid[11]]);
-    let serial_number = u32::from_le_bytes([edid[12], edid[13], edid[14], edid[15]]);
-
-    // Bytes 54-125: four 18-byte descriptors. A pixel clock of 0 marks a
-    // display descriptor, whose tag is byte 3.
-    let mut name = None;
-    let mut serial_string = None;
-    for descriptor in edid[54..126].chunks_exact(18) {
-        if descriptor[..2] != [0, 0] {
-            continue;
-        }
-        match descriptor[3] {
-            EDID_DESCRIPTOR_NAME => name = edid_descriptor_text(descriptor),
-            EDID_DESCRIPTOR_SERIAL => serial_string = edid_descriptor_text(descriptor),
-            _ => {}
-        }
-    }
-
+    let info = libdisplay_info::info::Info::parse_edid(edid).ok()?;
+    let vendor = info.edid()?.vendor_product();
+    // For an ID it has no name for, libdisplay-info answers `PNP(XXX)`;
+    // wlroots and Hyprland give the ID alone.
+    let make = info
+        .make()
+        .filter(|make| !make.starts_with("PNP("))
+        .unwrap_or_else(|| vendor.manufacturer.iter().collect());
+    let model = info
+        .model()
+        .unwrap_or_else(|| format!("0x{:04X}", vendor.product));
     Some(EdidIdentity {
         make,
-        model: name.unwrap_or_else(|| format!("0x{product_code:04x}")),
-        serial: serial_string.or_else(|| (serial_number != 0).then(|| serial_number.to_string())),
+        model,
+        serial: info.serial(),
     })
-}
-
-/// Text of a display descriptor: bytes 5-17, ended by a line feed and padded
-/// with spaces.
-fn edid_descriptor_text(descriptor: &[u8]) -> Option<String> {
-    let text = &descriptor[5..18];
-    let end = text
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .unwrap_or(text.len());
-    let text = std::str::from_utf8(&text[..end]).ok()?.trim();
-    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Read the connector's EDID and extract the display's make, model and serial.
@@ -1016,16 +989,21 @@ mod tests {
         0x30, 0x38, 0x2e, 0x4b, 0x20, 0x0a, 0x01, 0xfe,
     ];
 
+    /// `edid` with its checksum byte fixed, after a test changed it:
+    /// libdisplay-info rejects a base block whose checksum is off.
+    fn with_checksum(mut edid: [u8; 128]) -> [u8; 128] {
+        let sum = edid[..127]
+            .iter()
+            .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+        edid[127] = 0u8.wrapping_sub(sum);
+        edid
+    }
+
     #[test]
     fn parses_identity_with_a_monitor_name() {
-        assert_eq!(
-            parse_edid_identity(&PX278_WAVE_EDID),
-            Some(EdidIdentity {
-                make: "PXO".into(),
-                model: "PX278 Wave".into(),
-                serial: Some("1".into()),
-            })
-        );
+        let identity = parse_edid_identity(&PX278_WAVE_EDID).expect("identity should parse");
+        assert_eq!(identity.model, "PX278 Wave");
+        assert_eq!(identity.serial.as_deref(), Some("0x00000001"));
     }
 
     #[test]
@@ -1033,11 +1011,21 @@ mod tests {
         assert_eq!(
             parse_edid_identity(&AUO_PANEL_EDID),
             Some(EdidIdentity {
-                make: "AUO".into(),
-                model: "0x60ad".into(),
+                make: "AU Optronics".into(),
+                model: "0x60AD".into(),
                 serial: None,
             })
         );
+    }
+
+    #[test]
+    fn an_unknown_manufacturer_keeps_its_pnp_id() {
+        let mut edid = PX278_WAVE_EDID;
+        // "XQX", which the PNP ID registry has not given out: three 5-bit
+        // letters, A = 1.
+        edid[8..10].copy_from_slice(&((24u16 << 10) | (17 << 5) | 24).to_be_bytes());
+        let identity = parse_edid_identity(&with_checksum(edid)).expect("identity should parse");
+        assert_eq!(identity.make, "XQX");
     }
 
     #[test]
@@ -1046,15 +1034,33 @@ mod tests {
         // Turn the range limits descriptor at byte 90 into a serial string.
         edid[90 + 3] = 0xff;
         edid[90 + 5..90 + 18].copy_from_slice(b"ABC123\n      ");
-        let identity = parse_edid_identity(&edid).expect("identity should parse");
+        let identity = parse_edid_identity(&with_checksum(edid)).expect("identity should parse");
         assert_eq!(identity.serial.as_deref(), Some("ABC123"));
     }
 
     #[test]
-    fn identity_needs_an_edid_header() {
+    fn descriptor_text_carries_no_nul_or_control_code() {
+        // The name descriptor's text at byte 108 + 5, padded with NUL where
+        // the spec asks for a line feed and spaces.
+        let mut edid = PX278_WAVE_EDID;
+        edid[108 + 5..108 + 18].copy_from_slice(b"PX278 Wave\0\0\0");
+        let identity = parse_edid_identity(&with_checksum(edid)).expect("identity should parse");
+        assert_eq!(identity.model, "PX278 Wave");
+
+        edid[108 + 5..108 + 18].copy_from_slice(b"PX\x01278 Wave\n ");
+        let identity = parse_edid_identity(&with_checksum(edid)).expect("identity should parse");
+        assert_eq!(identity.model, "PX\\x01278 Wave");
+    }
+
+    #[test]
+    fn identity_needs_a_valid_base_block() {
         let mut edid = PX278_WAVE_EDID;
         edid[0] = 0x12;
-        assert_eq!(parse_edid_identity(&edid), None);
+        assert_eq!(parse_edid_identity(&with_checksum(edid)), None);
         assert_eq!(parse_edid_identity(&PX278_WAVE_EDID[..64]), None);
+        // A checksum that is off.
+        let mut edid = PX278_WAVE_EDID;
+        edid[127] ^= 1;
+        assert_eq!(parse_edid_identity(&edid), None);
     }
 }
