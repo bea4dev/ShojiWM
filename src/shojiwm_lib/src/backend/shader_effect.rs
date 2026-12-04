@@ -5408,7 +5408,7 @@ fn resolve_effect_input(
     input: &EffectInput,
     ctx: &mut EffectExecutionContext,
     requested_size: (i32, i32),
-    cache: Option<&mut EffectPipelineCache>,
+    mut cache: Option<&mut EffectPipelineCache>,
 ) -> Result<GlesTexture, ShaderEffectError> {
     if let EffectInput::State(state) = input {
         return cache
@@ -5440,11 +5440,22 @@ fn resolve_effect_input(
         }
         EffectInput::Shader(stage) if !stage.textures.is_empty() => {
             let texture = solid_white_texture(renderer)?;
-            apply_texture_shader_stage(renderer, texture, requested_size, stage, ctx, cache)
+            apply_texture_shader_stage(
+                renderer,
+                texture,
+                requested_size,
+                stage,
+                ctx,
+                cache.as_deref_mut(),
+            )
         }
-        EffectInput::Shader(stage) => {
-            apply_shader_input_stage(renderer, requested_size, stage, ctx.frame, cache)
-        }
+        EffectInput::Shader(stage) => apply_shader_input_stage(
+            renderer,
+            requested_size,
+            stage,
+            ctx.frame,
+            cache.as_deref_mut(),
+        ),
         EffectInput::Named(name) => ctx
             .named
             .get(name)
@@ -5453,7 +5464,7 @@ fn resolve_effect_input(
         EffectInput::State(_) => unreachable!("state inputs return above"),
         EffectInput::Image(path) => load_image_texture(renderer, path, requested_size),
     }?;
-    align_effect_input_texture(renderer, texture, requested_size, ctx.content_rect)
+    align_effect_input_texture(renderer, texture, requested_size, ctx.content_rect, cache)
 }
 
 /// Maps a rect in a `from`-sized working texture into a `to`-sized one covering the same area.
@@ -5592,14 +5603,19 @@ fn align_effect_input_texture(
     texture: GlesTexture,
     canvas_size: (i32, i32),
     content_rect: Rectangle<i32, Buffer>,
+    cache: Option<&mut EffectPipelineCache>,
 ) -> Result<GlesTexture, ShaderEffectError> {
     let texture_size = texture.size();
     if texture_size.w == canvas_size.0 && texture_size.h == canvas_size.1 {
         return Ok(texture);
     }
 
-    let mut target =
-        Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, canvas_size.into())?;
+    // From the pipeline's pool, not a new texture per call: a layer's mask input (its own
+    // pixels, smaller than the padded canvas) is aligned on every frame the glass runs, and
+    // the texture dropped each frame made the next `GlesRenderer::cleanup` delete a texture
+    // the GPU still used. On the NVIDIA driver that delete waits for the GPU with the CPU
+    // spinning. The damage tracker below is new, so a reused target is cleared in full.
+    let mut target = effect_pipeline_target(renderer, canvas_size, cache)?;
     let element = TextureRenderElement::from_static_texture(
         Id::new(),
         renderer.context_id(),
