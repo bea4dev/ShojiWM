@@ -1,0 +1,12 @@
+# How LightNix sets ShojiWM up: `lnix install github:bea4dev/ShojiWM`.
+# The format is that of LightNix's recipes (nix/lib/recipes.nix), per scope;
+# a recipe without `match` is for the flake itself, `modules` are the
+# modules of this flake to import. "${user}" is the machine's main user.
+
+[nixos.shojiwm]
+description = "ShojiWM with its display-manager session; the main user gets ~/.config/shojiwm"
+modules = ["default"]
+install = false
+set.programs.shojiwm.enable = true
+set.programs.shojiwm.initConfig.enable = true
+set.programs.shojiwm.initConfig.users = ["${user}"]
