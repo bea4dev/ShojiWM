@@ -1232,17 +1232,20 @@ pub fn init_winit(
                         let composition_presentation = built.presentation;
                         let mut overlay_below_layers = built.below_layers;
 
-                        let computed_damage = if state.damage_blink_enabled {
-                            match blink_damage_tracker.damage_output(1, &scene_elements) {
-                                Ok((damage, _)) => damage.cloned(),
-                                Err(_) => None,
-                            }
-                        } else {
-                            None
-                        };
-
+                        let mut content_elements: Vec<WinitRenderElements> = Vec::new();
+                        content_elements.extend(
+                            damage::elements_for_output(&extra_damage, output_geo)
+                                .into_iter()
+                                .map(WinitRenderElements::Damage),
+                        );
+                        overlay_below_layers += content_elements.len();
+                        content_elements.extend(scene_elements);
+                        // What this frame repaints: the elements the frame is drawn from,
+                        // before the overlays above them (the blink itself among them).
                         if state.damage_blink_enabled {
-                            if let Some(damage) = computed_damage.as_deref() {
+                            if let Ok((Some(damage), _)) =
+                                blink_damage_tracker.damage_output(1, &content_elements)
+                            {
                                 state.record_damage_blink(&output, damage);
                             }
                             if manual_invalidate_debug_enabled() {
@@ -1254,15 +1257,6 @@ pub fn init_winit(
                                 );
                             }
                         }
-
-                        let mut content_elements: Vec<WinitRenderElements> = Vec::new();
-                        content_elements.extend(
-                            damage::elements_for_output(&extra_damage, output_geo)
-                                .into_iter()
-                                .map(WinitRenderElements::Damage),
-                        );
-                        overlay_below_layers += content_elements.len();
-                        content_elements.extend(scene_elements);
                         let live_locker = state.session_lock_surface_for_output(&output)
                             .as_ref().is_some_and(crate::backend::lock_scene::locker_ready);
                         if state.session_lock_active {

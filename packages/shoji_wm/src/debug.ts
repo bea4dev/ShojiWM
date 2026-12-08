@@ -3,10 +3,12 @@ import type { DebugController } from "./types";
 interface DebugConfigSnapshot {
   fpsCounter: boolean;
   profile: boolean;
+  damageBlink: boolean;
 }
 
 let fpsCounterEnabled = false;
 let profileEnabled = false;
+let damageBlinkEnabled = false;
 let pendingDebugConfig = false;
 
 export const DEBUG_CONTROLLER: DebugController = {
@@ -19,6 +21,17 @@ export const DEBUG_CONTROLLER: DebugController = {
       return;
     }
     fpsCounterEnabled = next;
+    pendingDebugConfig = true;
+  },
+  get damageBlink(): boolean {
+    return damageBlinkEnabled;
+  },
+  set damageBlink(enabled: boolean) {
+    const next = enabled === true;
+    if (next === damageBlinkEnabled) {
+      return;
+    }
+    damageBlinkEnabled = next;
     pendingDebugConfig = true;
   },
   get profile(): boolean {
@@ -46,5 +59,9 @@ export function takePendingDebugConfig(): DebugConfigSnapshot | undefined {
     return undefined;
   }
   pendingDebugConfig = false;
-  return { fpsCounter: fpsCounterEnabled, profile: profileEnabled };
+  return {
+    fpsCounter: fpsCounterEnabled,
+    profile: profileEnabled,
+    damageBlink: damageBlinkEnabled,
+  };
 }

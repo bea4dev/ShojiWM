@@ -1548,6 +1548,15 @@ impl DebugController {
             registry.pending.debug = true;
         });
     }
+
+    /// Tint the regions each output repaints, for spotting needless damage. Off,
+    /// it costs nothing.
+    pub fn set_damage_blink(&self, enabled: bool) {
+        with_registry(|registry| {
+            registry.debug.damage_blink = enabled;
+            registry.pending.debug = true;
+        });
+    }
 }
 
 /// `COMPOSITOR.event`.

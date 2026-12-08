@@ -805,7 +805,13 @@ impl CompositorHandler for ShojiWM {
                                 rect,
                             }),
                     );
-                if let Some(decoration) = self.window_decorations.get(&window) {
+                // The surface elements carry the commit's own damage; repainting the
+                // whole frame here would redraw the window, and any blur under or over
+                // it, for every frame the client draws. Composition targets still
+                // take the whole frame.
+                if self.window_drawn_by_composition(&window)
+                    && let Some(decoration) = self.window_decorations.get(&window)
+                {
                     self.pending_decoration_damage
                         .push(decoration.layout.root.rect);
                 }

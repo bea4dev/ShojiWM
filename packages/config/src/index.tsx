@@ -525,6 +525,12 @@ COMPOSITOR.key.bind("profile", "Super+Shift+T", () => {
   COMPOSITOR.debug.enableProfile(profileEnabled);
 });
 
+let damageBlink = false;
+COMPOSITOR.key.bind("damage-blink", "Super+Shift+D", () => {
+  damageBlink = !damageBlink;
+  COMPOSITOR.debug.damageBlink = damageBlink;
+});
+
 COMPOSITOR.output.configure((context) => {
   const display: DisplayConfigDraft = {};
 

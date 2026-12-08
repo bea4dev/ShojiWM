@@ -431,10 +431,17 @@ pub struct ShojiWM {
     /// checked the GPUs' drivers; see `collect_client_buffers_for_hold`.
     pub implicit_sync_trusted: bool,
     pub background_effect_state: BackgroundEffectState,
+    /// Whether frames record their damage for the blink overlay: on while either
+    /// `damage_blink_forced` or `COMPOSITOR.debug.damageBlink` is. Change it through
+    /// `set_damage_blink_runtime`, which clears what is still on screen when it turns off.
     pub damage_blink_enabled: bool,
+    /// Set by `--damage-blink` or `SHOJI_DAMAGE_BLINK`; the config cannot turn it off.
+    pub damage_blink_forced: bool,
     pub damage_blink_visible: HashMap<String, Vec<LogicalRect>>,
     pub damage_blink_pending: HashMap<String, Vec<LogicalRect>>,
-    pub damage_blink_capture_suppression: HashMap<String, u8>,
+    /// Outputs whose blink tracker has not seen a frame since blinking turned on; their
+    /// first frame only catches it up.
+    pub damage_blink_catching_up: std::collections::HashSet<String>,
     pub runtime_poll_dirty: bool,
     pub runtime_dirty_window_ids: std::collections::HashSet<String>,
     /// Windows marked dirty while a decoration refresh pass runs (by a host
@@ -1975,9 +1982,10 @@ impl ShojiWM {
             implicit_sync_trusted: false,
             background_effect_state,
             damage_blink_enabled,
+            damage_blink_forced: damage_blink_enabled,
             damage_blink_visible: HashMap::new(),
             damage_blink_pending: HashMap::new(),
-            damage_blink_capture_suppression: HashMap::new(),
+            damage_blink_catching_up: Default::default(),
             runtime_poll_dirty: false,
             runtime_dirty_window_ids: Default::default(),
             runtime_dirty_marked_during_refresh: None,
@@ -4009,7 +4017,7 @@ impl ShojiWM {
             self.session_lock_surfaces.remove(&name);
             self.damage_blink_visible.remove(&name);
             self.damage_blink_pending.remove(&name);
-            self.damage_blink_capture_suppression.remove(&name);
+            self.damage_blink_catching_up.remove(&name);
         }
 
         for output in outputs {
@@ -4306,7 +4314,30 @@ impl ShojiWM {
         if let Some(update) = update {
             self.fps_counter.set_enabled(update.fps_counter);
             crate::profiler::set_enabled(update.profile);
+            self.set_damage_blink_runtime(update.damage_blink);
         }
+    }
+
+    /// Applies `COMPOSITOR.debug.damageBlink`.
+    pub fn set_damage_blink_runtime(&mut self, enabled: bool) {
+        let enabled = enabled || self.damage_blink_forced;
+        if enabled == self.damage_blink_enabled {
+            return;
+        }
+        self.damage_blink_enabled = enabled;
+        if enabled {
+            // The blink trackers last saw a frame from whenever blinking was last on, so
+            // their first frame reports everything that changed since then. Let that frame
+            // only catch them up.
+            self.damage_blink_catching_up = self.space.outputs().map(Output::name).collect();
+        } else {
+            // The overlay's elements are gone from the next frame, which repaints under
+            // them.
+            self.damage_blink_visible.clear();
+            self.damage_blink_pending.clear();
+            self.damage_blink_catching_up.clear();
+        }
+        self.schedule_redraw();
     }
 
     pub fn apply_runtime_cursor_config_update(
@@ -5934,11 +5965,7 @@ impl ShojiWM {
         }
 
         let output_name = output.name().to_string();
-        if let Some(remaining) = self.damage_blink_capture_suppression.get_mut(&output_name) {
-            *remaining = remaining.saturating_sub(1);
-            if *remaining == 0 {
-                self.damage_blink_capture_suppression.remove(&output_name);
-            }
+        if self.damage_blink_catching_up.remove(&output_name) {
             return;
         }
 
@@ -5966,95 +5993,53 @@ impl ShojiWM {
             .extend(rects);
     }
 
+    /// Shows the damage the frame just rendered recorded, in place of the last. The
+    /// overlay is drawn above everything the damage is measured on, so drawing and
+    /// erasing it never shows up as damage itself; the next frame does both.
     pub fn finish_damage_blink_frame(&mut self) {
         if !self.damage_blink_enabled {
-            self.damage_blink_visible.clear();
-            self.damage_blink_pending.clear();
-            self.damage_blink_capture_suppression.clear();
             return;
         }
-
-        let newly_visible_outputs = self
-            .damage_blink_pending
-            .iter()
-            .filter(|(_, rects)| !rects.is_empty())
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
-        let previous_visible = self
-            .damage_blink_visible
-            .values()
-            .flat_map(|rects| rects.iter().copied())
-            .collect::<Vec<_>>();
         let had_visible = self
             .damage_blink_visible
             .values()
             .any(|rects| !rects.is_empty());
         self.damage_blink_visible = std::mem::take(&mut self.damage_blink_pending);
-        let next_visible = self
-            .damage_blink_visible
-            .values()
-            .flat_map(|rects| rects.iter().copied())
-            .collect::<Vec<_>>();
         let has_visible = self
             .damage_blink_visible
             .values()
             .any(|rects| !rects.is_empty());
-
-        self.pending_decoration_damage.extend(previous_visible);
-        self.pending_decoration_damage.extend(next_visible);
-        for output_name in newly_visible_outputs {
-            // The next render draws the debug overlay and the render after that erases it.
-            // Neither operation is source damage, so do not feed those two frames back into
-            // the diagnostic stream.
-            self.damage_blink_capture_suppression.insert(output_name, 2);
-        }
-
         if had_visible || has_visible {
             self.schedule_redraw();
         }
     }
 
+    /// `finish_damage_blink_frame` for the outputs a frame rendered, leaving the others'
+    /// overlay up until they render.
     pub fn finish_damage_blink_for_outputs<'a>(
         &mut self,
         outputs: impl IntoIterator<Item = &'a str>,
     ) {
         if !self.damage_blink_enabled {
-            self.damage_blink_visible.clear();
-            self.damage_blink_pending.clear();
-            self.damage_blink_capture_suppression.clear();
             return;
         }
-
         let mut scheduled = false;
-
         for output_name in outputs {
-            let previous_visible = self
+            let had_visible = self
                 .damage_blink_visible
                 .remove(output_name)
-                .unwrap_or_default();
+                .is_some_and(|rects| !rects.is_empty());
             let next_visible = self
                 .damage_blink_pending
                 .remove(output_name)
                 .unwrap_or_default();
-
-            let had_visible = !previous_visible.is_empty();
             let has_visible = !next_visible.is_empty();
-
-            self.pending_decoration_damage
-                .extend(previous_visible.iter().copied());
-            self.pending_decoration_damage
-                .extend(next_visible.iter().copied());
-
             if has_visible {
                 self.damage_blink_visible
                     .insert(output_name.to_string(), next_visible);
-                self.damage_blink_capture_suppression
-                    .insert(output_name.to_string(), 2);
             }
-
             scheduled |= had_visible || has_visible;
         }
-
         if scheduled {
             self.schedule_redraw();
         }

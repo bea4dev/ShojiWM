@@ -4151,6 +4151,21 @@ export interface DebugController {
   fpsCounter: boolean;
 
   /**
+   * When true, every output briefly tints the regions it repainted this frame
+   * (green fill with a border), for spotting damage that should not be there.
+   * Turning it off removes the extra damage tracking, so it costs nothing while
+   * off. Also on when the compositor was started with `--damage-blink` or
+   * `SHOJI_DAMAGE_BLINK=1`; this property cannot turn that off.
+   *
+   * true の間、各出力はそのフレームで再描画した領域を一瞬だけ色付けします
+   * （緑の塗りと枠）。不要なダメージを見つけるためのものです。オフにすると
+   * 追加のダメージ計算もしなくなるため、オフの間のコストはありません。
+   * `--damage-blink` か `SHOJI_DAMAGE_BLINK=1` で起動した場合も有効になり、
+   * そのときはこのプロパティではオフにできません。
+   */
+  damageBlink: boolean;
+
+  /**
    * Enable or disable the built-in timescope profiler. Disabling after it was
    * enabled dumps `summary.txt` and `report.html` in the session log directory:
    * `$XDG_STATE_HOME/shoji_wm/logs/`, defaulting to
