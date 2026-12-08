@@ -1814,11 +1814,24 @@ impl HybridWindowManager {
         // Callers focusing a different window afterwards opt out, so the
         // resulting focus callbacks do not stomp on their pan.
         if focus_active_after {
-            self.ws(to).focus_active_window();
+            self.focus_switched_workspace(from, to);
         }
         self.apply_workspace_stack_policy(Some(from));
         self.apply_workspace_stack_policy(Some(to));
         self.outbox.workspaces_changed = true;
+    }
+
+    /// The keyboard follows a switch to `to`: its active window takes it, or,
+    /// on an empty workspace, the window left behind on `from` gives it up, as
+    /// on Hyprland. A hidden window keeping the keyboard would also keep its
+    /// pointer lock (Moonlight, games) and the user's keys.
+    fn focus_switched_workspace(&mut self, from: u64, to: u64) {
+        if self.ws(to).focus_active_window() {
+            return;
+        }
+        if let Some(window) = self.ws(from).focused_window() {
+            window.unfocus();
+        }
     }
 
     fn current_workspace(&mut self) -> Option<u64> {
@@ -2370,7 +2383,7 @@ impl HybridWindowManager {
                     to_opacity: 1.0,
                     visible_after: true,
                 });
-            self.ws(to).focus_active_window();
+            self.focus_switched_workspace(gesture.from, to);
             self.apply_workspace_stack_policy(Some(gesture.from));
             self.apply_workspace_stack_policy(Some(to));
             self.outbox.workspaces_changed = true;

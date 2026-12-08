@@ -1933,11 +1933,24 @@ export class HybridWindowManager {
     // transition (e.g. dock activation) opt out of the implicit focus so the
     // resulting onFocus callback chain does not stomp on their pan.
     if (options.focusActiveAfter !== false) {
-      toWorkspace.focusActiveWindow();
+      this.focusSwitchedWorkspace(fromWorkspace, toWorkspace);
     }
     this.applyWorkspaceStackPolicy(fromWorkspace);
     this.applyWorkspaceStackPolicy(toWorkspace);
     this.workspaceChangeBroadcaster?.();
+  }
+
+  /**
+   * The keyboard follows a switch to `to`: its active window takes it, or, on
+   * an empty workspace, the window left behind on `from` gives it up, as on
+   * Hyprland. A hidden window keeping the keyboard would also keep its pointer
+   * lock (Moonlight, games) and the user's keys.
+   */
+  private focusSwitchedWorkspace(from: Workspace, to: Workspace) {
+    if (to.focusActiveWindow()) {
+      return;
+    }
+    from.focusedWindow()?.unfocus();
   }
 
   public getCurrentWorkspace(): Workspace | undefined {
@@ -2542,7 +2555,7 @@ export class HybridWindowManager {
         toOpacity: 1,
         visibleAfter: true,
       });
-      gesture.toWorkspace.focusActiveWindow();
+      this.focusSwitchedWorkspace(gesture.fromWorkspace, gesture.toWorkspace);
       this.applyWorkspaceStackPolicy(gesture.fromWorkspace);
       this.applyWorkspaceStackPolicy(gesture.toWorkspace);
       return;
@@ -4984,11 +4997,13 @@ export class Workspace {
     return candidates[0].index - direction;
   }
 
-  public focusActiveWindow() {
+  /** Whether there was an active window to focus. */
+  public focusActiveWindow(): boolean {
     const active = this.windows.find(
       (window) => window.id === this.activeWindowId,
     );
     active?.focus();
+    return active !== undefined;
   }
 
   public shouldTile(window: WaylandWindow): boolean {
