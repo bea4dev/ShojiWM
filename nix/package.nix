@@ -24,6 +24,9 @@
   libdrm,
   lcms2,
   libdisplay-info,
+  # libdisplay-info-sys 0.3 only accepts libdisplay-info < 0.4; nixpkgs keeps 0.3
+  # as libdisplay-info_0_3 since libdisplay-info moved to 0.4.
+  libdisplay-info_0_3 ? libdisplay-info,
   dbus,
   xorg ? { },
   libxcb ? xorg.libxcb,
@@ -153,7 +156,7 @@ rustPlatform.buildRustPackage {
     pipewire
     libdrm
     lcms2
-    libdisplay-info
+    libdisplay-info_0_3
   ];
 
   cargoBuildFlags = [
