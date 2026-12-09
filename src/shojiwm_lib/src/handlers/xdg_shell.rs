@@ -16,9 +16,10 @@ use smithay::{
             protocol::{wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Rectangle, Serial, Size},
+    utils::{Point, Rectangle, Serial, Size},
     wayland::{
         compositor::with_states,
+        fractional_scale::with_fractional_scale,
         input_method::InputMethodSeat,
         shell::xdg::{
             Configure, PopupSurface, PositionerState, ToplevelSurface, XDG_POPUP_ROLE,
@@ -732,6 +733,35 @@ pub fn handle_commit(state: &mut ShojiWM, surface: &WlSurface) {
                         client_rect.y - geometry.loc.y,
                     ),
                 );
+            }
+            // The scale of the screen the window opens on, with its first configure. The one
+            // given when the client made its fractional-scale object was the focused window's
+            // screen, or the first: a window opening on another screen drew its first frames at
+            // that scale, then shrank or grew.
+            let centre = initial_managed_client_rect.as_ref().map(|rect| {
+                Point::<i32, smithay::utils::Logical>::from((
+                    rect.x + rect.width / 2,
+                    rect.y + rect.height / 2,
+                ))
+            });
+            let opening_output = centre
+                .and_then(|centre| {
+                    state.space.outputs().find(|output| {
+                        state
+                            .space
+                            .output_geometry(output)
+                            .is_some_and(|geometry| geometry.contains(centre))
+                    })
+                })
+                .cloned()
+                .or_else(|| state.space.outputs_for_element(&window).first().cloned());
+            if let Some(output) = opening_output {
+                let scale = output.current_scale().fractional_scale();
+                window.with_surfaces(|_, states| {
+                    with_fractional_scale(states, |fractional_scale| {
+                        fractional_scale.set_preferred_scale(scale);
+                    });
+                });
             }
             toplevel.send_configure();
         }
