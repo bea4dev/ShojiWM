@@ -4084,6 +4084,27 @@ impl ShojiWM {
         });
     }
 
+    /// Reconcile pointer constraints with keyboard focus once the current
+    /// dispatch is done. Smithay invokes `SeatHandler::focus_changed` while
+    /// holding the keyboard mutex — and when a `PopupPointerGrab` unsets on
+    /// motion or button release, while holding `PointerHandle`'s mutex too.
+    /// Querying `pointer.current_location()` or `pointer.current_focus()`
+    /// synchronously from `focus_changed` self-deadlocks the main thread.
+    pub(crate) fn queue_pointer_constraint_sync(&mut self) {
+        if self.pointer_constraint_sync_queued {
+            return;
+        }
+        self.pointer_constraint_sync_queued = true;
+        self.loop_handle.insert_idle(|state| {
+            state.pointer_constraint_sync_queued = false;
+            let focused = state
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus());
+            state.sync_pointer_constraint_with_keyboard_focus(focused.as_ref());
+        });
+    }
+
     /// A client's lock or confinement holds only while its surface has the
     /// keyboard, as in sway and Hyprland: the keyboard moving to `focused`
     /// releases the one under the pointer, or takes a persistent one back.
