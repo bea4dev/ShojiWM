@@ -2869,7 +2869,12 @@ pub fn device_added(
         allocator,
         exporter,
         Some(gbm.clone()),
-        [Format::Abgr2101010, Format::Argb2101010, Format::Argb8888],
+        if std::env::var_os("SHOJI_FORCE_10BIT").is_some() {
+            vec![Format::Abgr2101010, Format::Argb2101010, Format::Argb8888]
+        } else {
+            // Prefer 8-bit XRGB8888/ARGB8888 on SDR outputs so Intel i915 FBC activates
+            vec![Format::Xrgb8888, Format::Argb8888, Format::Abgr2101010, Format::Argb2101010]
+        },
         render_formats,
     );
 
