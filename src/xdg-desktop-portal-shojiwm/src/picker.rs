@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{ReceiverStream, UnboundedReceiverStream};
 
+use crate::compositor_picker::{self, CompositorPick, PickPurpose};
 use crate::external_picker;
 use crate::i18n;
 use crate::sources::{SourceInfo, SourceKind, SourceUpdate};
@@ -54,14 +55,24 @@ pub struct PickerHandle {
 }
 
 impl PickerHandle {
+    /// Asks the config first (`COMPOSITOR.portal.onSourcePick`), then
+    /// `SHOJIWM_PORTAL_PICKER`, then the built-in window.
     pub async fn pick(
         &self,
+        purpose: PickPurpose,
         session_key: String,
         app_id: &str,
         sources: Vec<SourceInfo>,
         cancelled: watch::Receiver<bool>,
         prefer_windows: bool,
     ) -> PickResult {
+        match compositor_picker::pick(purpose, app_id, &sources, cancelled.clone(), prefer_windows)
+            .await
+        {
+            CompositorPick::Source(source) => return PickResult::Source(source),
+            CompositorPick::Cancelled => return PickResult::Cancelled,
+            CompositorPick::Unhandled => {}
+        }
         if let Some(command) = &self.external {
             return external_picker::pick(command, app_id, sources, cancelled, prefer_windows)
                 .await;
@@ -81,9 +92,10 @@ impl PickerHandle {
         rx.await.unwrap_or(PickResult::Cancelled)
     }
 
-    /// Whether picks show thumbnails: the external picker gets none.
-    pub fn shows_thumbnails(&self) -> bool {
-        self.external.is_none()
+    /// Whether picks show thumbnails: only the built-in window does, so
+    /// none are captured for the config's picker or the external one.
+    pub async fn shows_thumbnails(&self) -> bool {
+        self.external.is_none() && !compositor_picker::available().await
     }
 
     pub fn cancel(&self, session_key: &str) {

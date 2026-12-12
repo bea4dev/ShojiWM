@@ -2148,6 +2148,56 @@ export type StartupServiceSpec = ProcessBaseSpec &
 export type ProcessSpawnSpec = ProcessBaseSpec & ProcessLaunchSpec;
 
 /**
+ * Lets a caller stop something it started, such as `process.run`.
+ * 開始した処理（`process.run` など）を途中で止めるためのシグナル。
+ */
+export interface CancelSignal {
+  /** Whether it was already cancelled. / すでに取り消されているか。 */
+  readonly aborted: boolean;
+  /**
+   * Run `listener` once it is cancelled. Returns a function that removes it.
+   * 取り消されたときに `listener` を呼びます。登録を外す関数を返します。
+   */
+  onAbort(listener: () => void): () => void;
+}
+
+/**
+ * A command for `process.run`: like `spawn`, plus what to write to its stdin.
+ * `process.run` のコマンド。`spawn` と同じ指定に、標準入力へ書く内容を加えたもの。
+ */
+export type ProcessRunSpec = ProcessBaseSpec &
+  ProcessLaunchSpec & {
+    /**
+     * Written to the command's stdin, which is then closed. Without it, stdin
+     * is empty.
+     * コマンドの標準入力に書き込み、その後閉じます。省略すると標準入力は空です。
+     */
+    stdin?: string;
+    /**
+     * Cancelling it kills the command and everything it started.
+     * 取り消すと、コマンドとそれが起動したものをすべて終了させます。
+     */
+    signal?: CancelSignal;
+  };
+
+/**
+ * How a `process.run` command ended.
+ * `process.run` のコマンドの終わり方。
+ */
+export interface ProcessRunResult {
+  /** The exit code; `null` when a signal ended it. / 終了コード。シグナルで終わった場合は `null`。 */
+  status: number | null;
+  /** The signal that ended it, if any. / 終了させたシグナル（あれば）。 */
+  signal: number | null;
+  /** `status === 0`. */
+  success: boolean;
+  /** Its stdout (at most 16 MiB). / 標準出力（最大 16 MiB）。 */
+  stdout: string;
+  /** Its stderr (at most 16 MiB). / 標準エラー出力（最大 16 MiB）。 */
+  stderr: string;
+}
+
+/**
  * Launches and manages processes that are part of the desktop session.
  * デスクトップセッションに属するプロセスの起動と管理を行います。
  *
@@ -2194,6 +2244,147 @@ export interface ProcessController {
    * プロセスを起動して追跡しません。コンポジターは再起動も監視もしません。
    */
   spawn(spec: ProcessSpawnSpec): void;
+  /**
+   * Run a command to its end and get its exit status and output. Resolves
+   * once it has exited and closed its stdout and stderr. Rejects if it
+   * cannot be started.
+   * コマンドを最後まで実行し、終了ステータスと出力を受け取ります。終了して標準出力と
+   * 標準エラー出力を閉じた時点で解決します。起動できなければ reject します。
+   *
+   * @example
+   * ```ts
+   * const { success, stdout } = await COMPOSITOR.process.run({
+   *   command: ["jq", "-r", ".sources[0].id"],
+   *   stdin: JSON.stringify({ sources: [{ id: "DP-1" }] }),
+   * });
+   * ```
+   */
+  run(spec: ProcessRunSpec): Promise<ProcessRunResult>;
+}
+
+/**
+ * An output the screen-sharing portal offers.
+ * 画面共有ポータルが候補に出す出力。
+ */
+export interface SourcePickOutput {
+  /** Its name, such as `"DP-1"`; the id to answer with. / `"DP-1"` などの名前。答えに使う ID です。 */
+  readonly name: string;
+  readonly description: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** Refresh rate in mHz. / リフレッシュレート（mHz）。 */
+  readonly refreshMhz: number;
+}
+
+/**
+ * A window the screen-sharing portal offers.
+ * 画面共有ポータルが候補に出すウィンドウ。
+ */
+export interface SourcePickWindow {
+  /**
+   * ShojiWM's window id, as window snapshots carry it; the id to answer with.
+   * ウィンドウスナップショットと同じ ShojiWM のウィンドウ ID。答えに使う ID です。
+   */
+  readonly id: string;
+  readonly title: string;
+  readonly appId: string;
+}
+
+/**
+ * The portal's question: which output or window to share.
+ * ポータルからの問い合わせ: どの出力・ウィンドウを共有するか。
+ */
+export interface SourcePickRequest {
+  readonly id: number;
+  /** What the app asked for. / アプリが要求したもの。 */
+  readonly kind: "screencast" | "screenshot";
+  /** The requesting app, `""` if unknown. / 要求したアプリ。不明なら `""`。 */
+  readonly appId: string;
+  /** `"window"` when the app asked for windows only. / アプリがウィンドウのみを求めたとき `"window"`。 */
+  readonly prefer: "window" | "screen";
+  readonly outputs: readonly SourcePickOutput[];
+  readonly windows: readonly SourcePickWindow[];
+  /**
+   * The request as a `SHOJIWM_PORTAL_PICKER` program reads it on stdin: one
+   * JSON object and a newline, with these window ids.
+   * `SHOJIWM_PORTAL_PICKER` 用プログラムが標準入力で受け取る形の JSON（1オブジェクト＋改行）。
+   * ウィンドウ ID はここにあるものです。
+   */
+  toPickerJson(): string;
+}
+
+/**
+ * Passed to `onSourcePick` handlers.
+ * `onSourcePick` のハンドラに渡されます。
+ */
+export interface SourcePickContext {
+  /**
+   * Cancelled when the app stops waiting (it closed its session): close any
+   * chooser. An answer after that is ignored.
+   * アプリが待つのをやめた（セッションを閉じた）ときに取り消されます。選択画面を閉じてください。
+   * その後の答えは無視されます。
+   */
+  readonly signal: CancelSignal;
+}
+
+/**
+ * An output name or window id to share it, `null` to share nothing, or
+ * `undefined` to leave the pick to the portal's own pickers.
+ * 共有する出力名かウィンドウ ID。`null` で何も共有せず、`undefined` でポータル自身の
+ * ピッカーに任せます。
+ */
+export type SourcePickAnswer = string | null | undefined;
+
+export type SourcePickHandler = (
+  request: SourcePickRequest,
+  context: SourcePickContext,
+) => SourcePickAnswer | Promise<SourcePickAnswer>;
+
+/**
+ * The xdg-desktop-portal backend's questions, answered by the config.
+ * xdg-desktop-portal バックエンドからの問い合わせに設定側で答えます。
+ */
+export interface PortalController {
+  /**
+   * Answer screen-sharing source picks. The portal asks this before
+   * `SHOJIWM_PORTAL_PICKER` and its own window. One handler at a time: a
+   * later call replaces it. Returns a function that removes it. A handler that
+   * throws or rejects leaves the pick to the portal.
+   * 画面共有のソース選択に答えます。ポータルは `SHOJIWM_PORTAL_PICKER` や自身の
+   * ウィンドウより先にこれを尋ねます。ハンドラは1つだけで、後から登録したものが置き換えます。
+   * 登録を外す関数を返します。例外や reject の場合はポータルに任せます。
+   *
+   * @example
+   * ```ts
+   * COMPOSITOR.portal.onSourcePick((request) =>
+   *   request.appId === "com.obsproject.Studio" ? "DP-1" : undefined,
+   * );
+   * ```
+   */
+  onSourcePick(handler: SourcePickHandler): () => void;
+  /**
+   * Ask a `SHOJIWM_PORTAL_PICKER` program: it gets `request.toPickerJson()`
+   * on stdin and prints the chosen id. Resolves to that id, to `null` when it
+   * fails or prints an id that was not offered, and to `undefined` when it
+   * cannot be started. Cancelling the context kills it.
+   * `SHOJIWM_PORTAL_PICKER` 用のプログラムに尋ねます。標準入力に
+   * `request.toPickerJson()` を渡し、選ばれた ID を読みます。その ID か、失敗・候補外なら
+   * `null`、起動できなければ `undefined` で解決します。context が取り消されると終了させます。
+   *
+   * @example
+   * ```ts
+   * COMPOSITOR.portal.onSourcePick((request, context) =>
+   *   COMPOSITOR.portal.runPicker(["my-picker"], request, context),
+   * );
+   * ```
+   */
+  runPicker(
+    command: string | string[],
+    request: SourcePickRequest,
+    context?: SourcePickContext,
+  ): Promise<SourcePickAnswer>;
 }
 
 export type KeyBindingEventPhase = "press" | "release";
@@ -4032,6 +4223,19 @@ export interface CompositorDefinition {
    * ```
    */
   power: PowerController;
+  /**
+   * Questions from ShojiWM's xdg-desktop-portal backend, such as which output
+   * or window to share.
+   * ShojiWM の xdg-desktop-portal バックエンドからの問い合わせ（共有する出力・ウィンドウなど）。
+   *
+   * @example
+   * ```ts
+   * COMPOSITOR.portal.onSourcePick((request, context) =>
+   *   COMPOSITOR.portal.runPicker(["my-picker"], request, context),
+   * );
+   * ```
+   */
+  portal: PortalController;
   /**
    * The seat's GPUs, and the one everything is composited on.
    * シートの GPU と、合成に使う GPU。

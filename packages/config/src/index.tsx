@@ -381,6 +381,12 @@ COMPOSITOR.process.once("shell", {
   command: `exec ${SHELL}`,
   runPolicy: "once-per-session",
 });
+// Screen sharing: which screen or window to share is asked in shoji-bar-4's
+// dialog (`shoji-bar-4 pick-source`). Without the shell running, the portal
+// asks with its own window.
+COMPOSITOR.portal.onSourcePick((request, context) =>
+  COMPOSITOR.portal.runPicker(`${SHELL} pick-source`, request, context),
+);
 // cliphist clipboard history watchers. Text and image need separate watchers;
 // run as services so they are restarted if they ever exit.
 COMPOSITOR.process.service("cliphist-text", {

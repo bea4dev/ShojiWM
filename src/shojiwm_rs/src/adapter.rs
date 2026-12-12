@@ -1398,6 +1398,12 @@ impl ConfigRuntime for ReactiveRuntime {
                         )
                     });
                 }
+                RuntimeEvent::SourcePick(request) => {
+                    batch(|| crate::portal::deliver(request));
+                }
+                RuntimeEvent::SourcePickCancelled { id } => {
+                    batch(|| crate::portal::withdraw(id));
+                }
             }
             Ok(())
         });

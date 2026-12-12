@@ -1,4 +1,5 @@
 import { hasDndStartListeners, takeDndListenersChanged } from "./dnd";
+import { hasSourcePickHandler, takeSourcePickHandlerChanged } from "./portal";
 import type {
   InputDeviceInfo,
   OutputInfo,
@@ -339,6 +340,7 @@ export interface RuntimeEventConfig {
   gestureSwipe: boolean;
   gestureSwipeAsync: boolean;
   dnd: boolean;
+  sourcePick: boolean;
 }
 
 /**
@@ -1064,7 +1066,8 @@ export function createCompositorEventController(): CompositorEventController {
     },
     takePendingEventConfig() {
       const dndChanged = takeDndListenersChanged();
-      if (!pendingEventConfig && !dndChanged) {
+      const sourcePickChanged = takeSourcePickHandlerChanged();
+      if (!pendingEventConfig && !dndChanged && !sourcePickChanged) {
         return undefined;
       }
       pendingEventConfig = false;
@@ -1074,6 +1077,7 @@ export function createCompositorEventController(): CompositorEventController {
         gestureSwipe: gestureSwipeListeners.size > 0,
         gestureSwipeAsync: gestureSwipeAsyncListeners.size > 0,
         dnd: hasDndStartListeners(),
+        sourcePick: hasSourcePickHandler(),
       };
     },
   };

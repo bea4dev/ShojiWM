@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
+use crate::compositor_picker::PickPurpose;
 use crate::picker::{PickResult, PickerHandle};
 use crate::pipewire_stream::{self, StreamHandle, StreamSpec};
 use crate::sources::{
@@ -395,6 +396,7 @@ impl ScreenCast {
             .inner
             .picker
             .shows_thumbnails()
+            .await
             .then(|| self.inner.thumbnail_tx.clone());
         let stream_guard =
             sources::start_thumbnail_stream(session_key.clone(), requested, init_tx, thumbnail_tx);
@@ -413,6 +415,7 @@ impl ScreenCast {
                 .inner
                 .picker
                 .pick(
+                    PickPurpose::Screencast,
                     session_key.clone(),
                     &app_id,
                     sources,

@@ -176,6 +176,20 @@ pub fn spawn_runtime_process(
     cwd: Option<&str>,
     env: &BTreeMap<String, String>,
 ) -> io::Result<Child> {
+    let mut command = runtime_process_command(launch, cwd, env)?;
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::null());
+    command.stderr(Stdio::null());
+    command.spawn()
+}
+
+/// The command a config process runs, with the session's environment, its
+/// `cwd` and `env`; stdio is left to the caller.
+pub fn runtime_process_command(
+    launch: &RuntimeProcessLaunch,
+    cwd: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> io::Result<Command> {
     let mut command = match launch {
         RuntimeProcessLaunch::Command { command } => {
             if command.is_empty() {
@@ -211,11 +225,7 @@ pub fn spawn_runtime_process(
     if !env.is_empty() {
         command.envs(env);
     }
-
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::null());
-    command.stderr(Stdio::null());
-    command.spawn()
+    Ok(command)
 }
 
 pub fn kill_runtime_service(service: &mut ManagedRuntimeService) -> io::Result<()> {

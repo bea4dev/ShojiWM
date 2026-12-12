@@ -74,6 +74,30 @@ COMPOSITOR.key.bind('terminal', 'Super+T', () => {
 });
 ```
 
+### `run`
+
+Runs a command to its end and resolves to how it ended: `status` (the exit
+code, `null` if a signal ended it), `signal`, `success` (`status === 0`),
+`stdout` and `stderr` (each at most 16 MiB). `stdin` is written to the
+command's standard input, which is then closed; without it the input is empty.
+The promise rejects only when the command cannot be started.
+
+```ts
+const {success, stdout} = await COMPOSITOR.process.run({
+  command: ['jq', '-r', '.name'],
+  stdin: JSON.stringify({name: 'ShojiWM'}),
+});
+```
+
+- It resolves once the command has exited **and** closed its stdout and
+  stderr. A background process it leaves holding them keeps the promise open.
+- `signal` takes a `CancelSignal` (`{aborted, onAbort(listener)}`, such as the
+  one `COMPOSITOR.portal.onSourcePick` hands its handler). Cancelling it kills
+  the command and everything it started, pipelines included.
+- A hot reload kills the commands the old config was still waiting for.
+
+In a Rust config, use `std::process::Command` instead.
+
 ### The command spec
 
 Every method takes a spec with a `command`, plus optional `cwd` and `env`:

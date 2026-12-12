@@ -1,0 +1,96 @@
+---
+sidebar_position: 4.9
+---
+
+# 画面共有
+
+アプリが画面やウィンドウの録画、スクリーンショットを求めると、ShojiWM の
+xdg-desktop-portal バックエンドが、どの出力・ウィンドウを共有するかを尋ねます。
+尋ねる順番は次のとおりです。
+
+1. 設定（`COMPOSITOR.portal.onSourcePick`）
+2. `SHOJIWM_PORTAL_PICKER` のプログラム（設定されていれば。
+   [インストール](../getting-started/installation.md)を参照）
+3. ポータル自身のウィンドウ
+
+どれも、次の順番のものに任せることができます。
+
+## 設定から答える
+
+```ts
+COMPOSITOR.portal.onSourcePick((request, context) => {
+  if (request.appId === 'com.obsproject.Studio') return 'DP-1';
+  return undefined; // ポータルに任せる
+});
+```
+
+ハンドラは要求を受け取り、答えを返します（Promise で返しても構いません）。
+
+| 答え | 意味 |
+| --- | --- |
+| 要求にある出力名かウィンドウ ID | それを共有する |
+| `null` | 何も共有しない（アプリの要求を断る） |
+| `undefined` | ポータルの他のピッカーに任せる |
+
+ハンドラが例外を投げたり reject したりした場合も、要求にないものを答えた場合も、
+ポータルに任せます。ハンドラは1つだけで、後から呼んだ `onSourcePick` が置き換えます。
+返される関数を呼ぶと登録を外せます。
+
+要求の中身は次のとおりです。
+
+| フィールド | 意味 |
+| --- | --- |
+| `kind` | `"screencast"` か `"screenshot"` |
+| `appId` | 要求したアプリ。不明なら `""` |
+| `prefer` | アプリがウィンドウのみを求めたときは `"window"`、それ以外は `"screen"` |
+| `outputs` | `{name, description, x, y, width, height, refreshMhz}` |
+| `windows` | `{id, title, appId}`。`id` はウィンドウスナップショットと同じ ShojiWM のウィンドウ ID |
+| `toPickerJson()` | `SHOJIWM_PORTAL_PICKER` 用のプログラムが受け取る形の要求 |
+
+ハンドラは時間をかけて構いません（ユーザーがダイアログで選んでいる間など）。
+その前にアプリが待つのをやめる（セッションを閉じる）と `context.signal` が
+取り消されるので、そのときはダイアログを閉じてください。その後の答えは無視されます。
+
+```ts
+COMPOSITOR.portal.onSourcePick(async (request, context) => {
+  const dialog = showMyDialog(request);
+  context.signal.onAbort(() => dialog.close());
+  return dialog.choice; // ID か null を返す Promise
+});
+```
+
+## 別のプログラムに尋ねる
+
+`COMPOSITOR.portal.runPicker(command, request, context)` は、`SHOJIWM_PORTAL_PICKER`
+用に書かれたプログラムに尋ねます。プログラムは標準入力で `request.toPickerJson()` を
+受け取り、選んだ ID を出力します。結果はその ID か、プログラムが失敗したり候補にない
+ID を出したりした場合は `null`、プログラムを起動できなかった場合（終了ステータス 126・
+127）は `undefined` で、このときはポータルが尋ねます。`context` が取り消されると、
+プログラムとそれが起動したものをすべて終了させます。
+
+```ts
+COMPOSITOR.portal.onSourcePick((request, context) =>
+  COMPOSITOR.portal.runPicker(['my-picker'], request, context),
+);
+```
+
+既定の設定はこの方法で shoji-bar-4 に尋ねます（`shoji-bar-4 pick-source`）。
+細かく制御したいときは、`COMPOSITOR.process.run`
+（[プロセスと環境変数](./processes-and-env.md)を参照）で任意のコマンドに同じことができます。
+
+## Rust の設定では
+
+```rust
+COMPOSITOR.portal.on_source_pick(|pick| {
+    if pick.request().app_id == "com.obsproject.Studio" {
+        pick.choose("DP-1");
+    } else {
+        pick.leave_to_portal();
+    }
+});
+```
+
+`SourcePick` には `choose(id)`・`cancel()`・`leave_to_portal()` のどれかで答えます。
+すぐでも後からでもよく、どのスレッドからでも答えられます。答えずに破棄すると
+ポータルに任せます。`pick.on_withdrawn(...)` はアプリが待つのをやめたときに呼ばれ、
+`pick.picker_json()` は `SHOJIWM_PORTAL_PICKER` 用プログラムに渡す形の要求を返します。

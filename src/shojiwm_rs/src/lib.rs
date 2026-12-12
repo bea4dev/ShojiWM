@@ -75,6 +75,7 @@ pub mod input_grab;
 pub mod ipc;
 pub mod output_composition;
 pub mod overlay;
+pub mod portal;
 pub mod power;
 mod published;
 pub mod reactive;
@@ -128,6 +129,10 @@ pub mod prelude {
             perspective, pick_plane, project_point, screen_camera, transform3d,
         },
         overlay::{Overlay, OverlayHandle, OverlayPlacement, snapshot_source},
+        portal::{
+            SourcePick, SourcePickKind, SourcePickOutputSnapshot, SourcePickRequestSnapshot,
+            SourcePickWindowSnapshot,
+        },
         power::{
             LogindLidActions, PowerAction, PowerStateSnapshot, PowerTakeOverOptions, ResumeSnapshot,
         },

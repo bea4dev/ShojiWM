@@ -233,6 +233,15 @@ pub enum RuntimeEvent {
     GestureSwipe(GestureSwipeEventSnapshot),
     /// Touchpad pinches, delivered without waiting for a result.
     GesturePinch(crate::ssd::GesturePinchEventSnapshot),
+    /// The screen-sharing portal asks which output or window to share. Sent
+    /// only while the runtime asks for it (`RuntimeEventConfigUpdate::source_pick`);
+    /// the answer comes back as `HostMessage::SourcePickResult` with the same
+    /// id, whenever the runtime has one (the user may be choosing).
+    SourcePick(crate::source_pick::SourcePickRequestSnapshot),
+    /// The app stopped waiting for pick `id`: drop it, close its chooser.
+    SourcePickCancelled {
+        id: u64,
+    },
 }
 
 /// One change to a decoration tree the compositor already holds, returned by

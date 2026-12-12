@@ -127,6 +127,9 @@ Run `./dist/install.sh --help` to see this list.
 ### Screen-sharing picker
 
 By default the portal asks which screen or window to share in its own window.
+A config can answer first, see
+[Screen sharing](../configuration/screen-sharing.md); the program below is
+asked only when it leaves a pick to the portal.
 To use another program instead, set `SHOJIWM_PORTAL_PICKER` to a command in
 the portal's environment (for example in `~/.config/environment.d/`, since the
 portal runs as a systemd user service). The portal runs it with `sh -c`,

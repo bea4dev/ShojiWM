@@ -560,6 +560,10 @@ pub struct ShojiWM {
     pub runtime_gesture_pinch_fingers: u32,
     /// The config listens to drag and drop (`COMPOSITOR.dnd.event.onStart`).
     pub runtime_dnd_enabled: bool,
+    /// The config answers screen-sharing source picks (`COMPOSITOR.portal.onSourcePick`).
+    pub runtime_source_pick_enabled: bool,
+    /// Source picks the config has not answered yet, by id.
+    pub pending_source_picks: HashMap<u64, crate::source_pick::PendingSourcePick>,
     /// The drag in progress and the drag views the config shows.
     pub dnd: crate::dnd::DndState,
     pub runtime_gesture_swipe: Option<RuntimeGestureSwipeState>,
@@ -2058,6 +2062,8 @@ impl ShojiWM {
             runtime_gesture_pinch_async_enabled: false,
             runtime_gesture_pinch_fingers: 0,
             runtime_dnd_enabled: false,
+            runtime_source_pick_enabled: false,
+            pending_source_picks: HashMap::new(),
             dnd: Default::default(),
             runtime_gesture_swipe: None,
             runtime_input_grab: None,
@@ -3250,6 +3256,9 @@ impl ShojiWM {
                     self.set_config_cursor_transform(transform)
                 }
                 HostMessage::DragView(command) => self.apply_drag_view_command(command),
+                HostMessage::SourcePickResult { id, answer } => {
+                    self.finish_source_pick(id, answer);
+                }
                 HostMessage::StartLocked => self.start_session_locked(),
                 HostMessage::ClearColor(color) => self.set_clear_color(color),
                 HostMessage::BackgroundEffect(config) => {
@@ -3468,6 +3477,8 @@ impl ShojiWM {
 
     fn swap_reloaded_decoration_runtime(&mut self) {
         crate::backend::overlay::close_all("Config reloaded");
+        // The reloaded config was never asked; the portal asks its own pickers.
+        self.abandon_source_picks();
         self.output_overlays.clear();
         // Windows that are mid-close hold GPU snapshots whose release depends
         // on the current config's close handshake (`closePoll` →
@@ -4287,6 +4298,10 @@ impl ShojiWM {
 
     pub fn apply_runtime_event_config_update(&mut self, update: RuntimeEventConfigUpdate) {
         self.runtime_dnd_enabled = update.dnd;
+        self.runtime_source_pick_enabled = update.source_pick;
+        if !update.source_pick {
+            self.abandon_source_picks();
+        }
         self.runtime_pointer_move_enabled = update.pointer_move;
         self.runtime_pointer_move_async_enabled = update.pointer_move_async;
         self.runtime_gesture_swipe_enabled = update.gesture_swipe;

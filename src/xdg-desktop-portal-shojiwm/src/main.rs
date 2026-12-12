@@ -1,3 +1,4 @@
+mod compositor_picker;
 mod external_picker;
 mod i18n;
 mod picker;

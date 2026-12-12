@@ -94,6 +94,7 @@ pub struct Compositor {
     pub session: SessionController,
     pub power: crate::power::PowerController,
     pub gpu: crate::gpu::GpuController,
+    pub portal: crate::portal::PortalController,
 }
 
 /// The one compositor. Use it like the TypeScript global.
@@ -116,6 +117,7 @@ pub const COMPOSITOR: Compositor = Compositor {
     session: SessionController,
     power: crate::power::PowerController,
     gpu: crate::gpu::GpuController,
+    portal: crate::portal::PortalController,
 };
 
 /// Passed to [`Compositor::on_enable`] listeners.

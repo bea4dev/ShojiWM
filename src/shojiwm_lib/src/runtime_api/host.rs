@@ -90,6 +90,11 @@ pub enum HostMessage {
     CursorTransform(Option<crate::cursor::CursorTransform>),
     /// Show, move, restyle or dispose of a drag view (`drag.show()`).
     DragView(crate::dnd::DragViewCommand),
+    /// The answer to `RuntimeEvent::SourcePick` `id`.
+    SourcePickResult {
+        id: u64,
+        answer: crate::source_pick::SourcePickAnswer,
+    },
     /// Start the session locked (`COMPOSITOR.session.startLocked`), like
     /// [`RuntimeLauncher::start_locked`](super::RuntimeLauncher::start_locked).
     /// Honored only while the config first loads, before any client runs.

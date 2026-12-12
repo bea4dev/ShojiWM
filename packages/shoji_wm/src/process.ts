@@ -4,6 +4,8 @@ import type {
   ProcessController,
   ProcessEnv,
   ProcessLaunchSpec,
+  ProcessRunResult,
+  ProcessRunSpec,
   ProcessSpawnSpec,
   StartupOnceSpec,
   StartupProcessRunPolicy,
@@ -119,6 +121,63 @@ function normalizeSpawnAction(
   };
 }
 
+interface NativeProcessRun {
+  wait(): Promise<{
+    status: number | null;
+    signal: number | null;
+    stdout: string;
+    stderr: string;
+  }>;
+  kill(): void;
+}
+
+type NativeProcessRunFn = (spec: {
+  command: string | string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  stdin?: string;
+}) => NativeProcessRun;
+
+function nativeProcessRun(): NativeProcessRunFn | undefined {
+  return (globalThis as { __SHOJI_PROCESS_RUN__?: NativeProcessRunFn })
+    .__SHOJI_PROCESS_RUN__;
+}
+
+async function runProcess(spec: ProcessRunSpec): Promise<ProcessRunResult> {
+  const native = nativeProcessRun();
+  if (!native) {
+    throw new Error("COMPOSITOR.process.run needs the embedded runtime");
+  }
+  const request: Parameters<NativeProcessRunFn>[0] = cloneLaunch(spec);
+  const cwd = normalizeCwd(spec.cwd);
+  if (cwd !== undefined) request.cwd = cwd;
+  const env = cloneEnv(spec.env);
+  if (env !== undefined) request.env = env as Record<string, string>;
+  if (spec.stdin !== undefined) request.stdin = String(spec.stdin);
+
+  const run = native(request);
+  let removeAbort: (() => void) | undefined;
+  if (spec.signal) {
+    if (spec.signal.aborted) {
+      run.kill();
+    } else {
+      removeAbort = spec.signal.onAbort(() => run.kill());
+    }
+  }
+  try {
+    const output = await run.wait();
+    return {
+      status: output.status ?? null,
+      signal: output.signal ?? null,
+      success: output.status === 0,
+      stdout: output.stdout,
+      stderr: output.stderr,
+    };
+  } finally {
+    removeAbort?.();
+  }
+}
+
 export const PROCESS_CONTROLLER: ProcessController = {
   once(id, spec) {
     registrationTarget().set(id, normalizeOnceEntry(id, spec));
@@ -134,6 +193,9 @@ export const PROCESS_CONTROLLER: ProcessController = {
   },
   spawn(spec) {
     pendingSpawnActions.push(normalizeSpawnAction(spec));
+  },
+  run(spec) {
+    return runProcess(spec);
   },
 };
 

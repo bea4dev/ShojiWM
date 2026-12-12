@@ -72,6 +72,30 @@ COMPOSITOR.key.bind('terminal', 'Super+T', () => {
 });
 ```
 
+### `run`
+
+コマンドを最後まで実行し、その終わり方で解決します。結果は `status`（終了コード。
+シグナルで終わった場合は `null`）、`signal`、`success`（`status === 0`）、`stdout`、
+`stderr`（それぞれ最大 16 MiB）です。`stdin` はコマンドの標準入力に書き込まれ、その後
+閉じられます。省略すると標準入力は空です。reject するのはコマンドを起動できなかった
+場合だけです。
+
+```ts
+const {success, stdout} = await COMPOSITOR.process.run({
+  command: ['jq', '-r', '.name'],
+  stdin: JSON.stringify({name: 'ShojiWM'}),
+});
+```
+
+- コマンドが終了し、**かつ**標準出力と標準エラー出力を閉じた時点で解決します。
+  バックグラウンドに残したプロセスがそれらを開いたままだと、Promise も終わりません。
+- `signal` には `CancelSignal`（`{aborted, onAbort(listener)}`。
+  `COMPOSITOR.portal.onSourcePick` がハンドラに渡すものなど）を渡せます。取り消すと、
+  コマンドとそれが起動したもの（パイプラインを含む）をすべて終了させます。
+- ホットリロードすると、古い設定が待っていたコマンドは終了させられます。
+
+Rust の設定では代わりに `std::process::Command` を使ってください。
+
 ### コマンド spec
 
 どのメソッドも `command` を持つ spec を取り、`cwd` と `env` を任意で指定できます。

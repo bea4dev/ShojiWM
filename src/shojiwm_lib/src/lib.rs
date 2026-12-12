@@ -66,6 +66,7 @@ pub mod runtime_pointer;
 pub mod runtime_pointer_region;
 pub mod runtime_process;
 pub mod runtime_workspace;
+pub mod source_pick;
 pub mod ssd;
 pub mod state;
 pub mod virtual_input;
