@@ -81,6 +81,11 @@ impl PickerHandle {
         rx.await.unwrap_or(PickResult::Cancelled)
     }
 
+    /// Whether picks show thumbnails: the external picker gets none.
+    pub fn shows_thumbnails(&self) -> bool {
+        self.external.is_none()
+    }
+
     pub fn cancel(&self, session_key: &str) {
         let _ = self.tx.send(PickerCommand::Cancel(session_key.to_owned()));
     }

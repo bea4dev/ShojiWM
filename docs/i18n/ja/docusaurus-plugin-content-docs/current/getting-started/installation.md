@@ -122,6 +122,21 @@ xdg-desktop-portal（1.22 で確認）は、Access ポータルもある場合�
 
 `./dist/install.sh --help` でこの一覧を表示できます。
 
+### 画面共有のピッカー
+
+共有する画面やウィンドウは、標準ではポータル自身のウィンドウで選びます。
+代わりに別のプログラムを使うには、ポータルの環境で `SHOJIWM_PORTAL_PICKER`
+にコマンドを設定します（ポータルは systemd のユーザーサービスとして動くので、
+たとえば `~/.config/environment.d/` に書きます）。ポータルはそれを `sh -c`
+で実行し、標準入力に JSON オブジェクトを1つ書いてから閉じます。中身は
+`app_id`、`prefer`（`"window"` か `"screen"`）、`sources` です。`sources` の
+出力には `id`、`kind: "output"`、`name`、`description`、`x`、`y`、`width`、
+`height`、`refresh_mhz` が、ウィンドウには `id`、`kind: "window"`、`title`、
+`app_id` があります。プログラムは選んだソースの `id` を標準出力の1行目に書き、
+終了ステータス 0 で終了します。それ以外の結果はすべて要求のキャンセルになります。
+要求したアプリが先にセッションを閉じた場合、ポータルはそのプログラムと、
+それが起動したものをすべて終了させます。
+
 ## NixOS / flakes
 
 ShojiWM は実験的な Nix flake も提供しています。構成はソースインストーラーと同じ考え方で、

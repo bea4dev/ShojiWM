@@ -23,19 +23,28 @@
 //! - The child prints the id of the chosen source on the first line of
 //!   stdout and exits with status 0.
 //! - Any other outcome (non-zero exit, empty output, unknown id) cancels the
-//!   request. If the session closes while the child runs, the child is killed.
+//!   request. If the session closes while the child runs, the child and
+//!   everything it started (its process group) are killed.
+//! - The child gets no thumbnails, so none are captured for it.
 
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdout, Command};
 use tokio::sync::watch;
 
 use crate::picker::PickResult;
 use crate::sources::{SourceInfo, SourceKind};
 
 pub const ENV_VAR: &str = "SHOJIWM_PORTAL_PICKER";
+
+/// The longest answer read: a source id is far shorter.
+const MAX_ANSWER_BYTES: u64 = 4096;
+
+/// How long the answer may still arrive once the shell has exited.
+const EXIT_READ_GRACE: Duration = Duration::from_millis(200);
 
 /// Reads the command once at startup, so a picker cannot be swapped in later
 /// through the environment of a running portal.
@@ -53,6 +62,44 @@ fn shell_command(command: &str) -> Command {
     cmd
 }
 
+/// Kills the picker's process group when dropped. `kill_on_drop` stops only
+/// the shell; the commands it started (`a | b`, `a; b`) would stay on screen.
+struct GroupKill(Option<rustix::process::Pid>);
+
+impl GroupKill {
+    /// The child leads its own group (`process_group(0)`), so its pid names it.
+    fn new(pid: Option<u32>) -> Self {
+        Self(pid.and_then(|pid| rustix::process::Pid::from_raw(pid as i32)))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0 {
+            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// The first line of the picker's stdout, without waiting for the rest.
+async fn read_first_line(stdout: Option<ChildStdout>) -> String {
+    let Some(stdout) = stdout else {
+        return String::new();
+    };
+    let mut line = Vec::new();
+    if let Err(e) = BufReader::new(stdout.take(MAX_ANSWER_BYTES))
+        .read_until(b'\n', &mut line)
+        .await
+    {
+        tracing::debug!("external picker: reading the answer failed: {e}");
+    }
+    String::from_utf8_lossy(&line).into_owned()
+}
+
 pub async fn pick(
     command: &str,
     app_id: &str,
@@ -63,11 +110,13 @@ pub async fn pick(
     let request = request_json(app_id, &sources, prefer_windows);
 
     // kill_on_drop: SelectSources drops this future when the session closes,
-    // and an orphaned chooser left on screen would answer nobody.
+    // and an orphaned chooser left on screen would answer nobody. Its own
+    // process group, so `GroupKill` stops what the shell started as well.
     let mut child = match shell_command(command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
     {
@@ -77,8 +126,10 @@ pub async fn pick(
             return PickResult::Cancelled;
         }
     };
+    let mut group = GroupKill::new(child.id());
 
     let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
     // Write concurrently with waiting: a request larger than the pipe buffer
     // would otherwise deadlock against a child that reads lazily.
     let write = async move {
@@ -92,33 +143,47 @@ pub async fn pick(
         }
     };
     let run = async {
-        let ((), output) = tokio::join!(write, child.wait_with_output());
-        output
+        let read = read_first_line(stdout);
+        let exited = async {
+            let ((), status) = tokio::join!(write, child.wait());
+            status
+        };
+        tokio::pin!(read, exited);
+        tokio::select! {
+            line = &mut read => (line, exited.await),
+            status = &mut exited => {
+                // The shell is gone. A process it left in the background may
+                // hold stdout open; it must not keep the answer back.
+                let line = tokio::time::timeout(EXIT_READ_GRACE, read).await.unwrap_or_default();
+                (line, status)
+            }
+        }
     };
 
-    let output = tokio::select! {
+    let (line, status) = tokio::select! {
         biased;
         _ = cancelled.wait_for(|closed| *closed) => {
-            // Leaving this arm drops `run` and with it the child: killed.
+            // Leaving this arm drops `run`, the child and `group`: all killed.
             tracing::info!("external picker: session cancelled; killing picker");
             return PickResult::Cancelled;
         }
         output = run => output,
     };
+    // The shell exited on its own; what it left running is the picker's business.
+    group.disarm();
 
-    let output = match output {
-        Ok(output) => output,
+    let status = match status {
+        Ok(status) => status,
         Err(e) => {
             tracing::warn!("external picker: waiting for the child failed: {e}");
             return PickResult::Cancelled;
         }
     };
-    if !output.status.success() {
-        tracing::info!(status = %output.status, "external picker: cancelled");
+    if !status.success() {
+        tracing::info!(%status, "external picker: cancelled");
         return PickResult::Cancelled;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let chosen = stdout.lines().next().unwrap_or("").trim();
+    let chosen = line.trim();
     if chosen.is_empty() {
         return PickResult::Cancelled;
     }
@@ -249,6 +314,39 @@ mod tests {
             run("exec sleep 30", true).await,
             PickResult::Cancelled
         ));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_session_stops_what_the_shell_started() {
+        // A pipeline keeps the shell as the parent of its commands: killing the
+        // shell alone would leave them running, the way a chooser stays up.
+        let marker =
+            std::env::temp_dir().join(format!("shojiwm-picker-survivor-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let command = format!("(sleep 0.5; touch '{}') | cat", marker.display());
+        assert!(matches!(run(&command, true).await, PickResult::Cancelled));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let survived = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            !survived,
+            "a command the picker's shell started outlived the cancel"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_background_process_holding_stdout_does_not_delay_the_answer() {
+        // `sleep` inherits stdout and keeps it open after the shell exits.
+        let start = std::time::Instant::now();
+        match run("echo DP-1; sleep 3 &", false).await {
+            PickResult::Source(source) => assert_eq!(source.id(), "DP-1"),
+            PickResult::Cancelled => panic!("expected the output"),
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the answer waited {:?} for stdout to close",
+            start.elapsed()
+        );
     }
 
     #[tokio::test]

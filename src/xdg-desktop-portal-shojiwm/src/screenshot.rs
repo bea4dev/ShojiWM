@@ -48,7 +48,9 @@ impl Screenshot {
             request_key.clone(),
             source_types::MONITOR,
             init_tx,
-            self.thumbnail_tx.clone(),
+            self.picker
+                .shows_thumbnails()
+                .then(|| self.thumbnail_tx.clone()),
         );
         let sources = init_rx.await.unwrap_or_default();
         // The frontend's Request.Close does not reach this backend, so the

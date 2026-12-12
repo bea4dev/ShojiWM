@@ -971,7 +971,8 @@ impl Drop for ThumbnailStream {
 ///   1. enumerates all sources + captures their first thumbnail,
 ///   2. sends the initial `Vec<SourceInfo>` through `init_tx`,
 ///   3. then round-robins through the sources, pushing current source lists on
-///      `updates_tx` until the returned `ThumbnailStream` is dropped.
+///      `updates_tx` until the returned `ThumbnailStream` is dropped. With no
+///      `updates_tx` (a picker that shows no thumbnails), it stops after 2.
 ///
 /// One wayland Connection lives on the thread for its whole lifetime —
 /// per-source sessions are created and destroyed per refresh because
@@ -981,7 +982,7 @@ pub fn start_thumbnail_stream(
     session_key: String,
     requested: u32,
     init_tx: tokio::sync::oneshot::Sender<Vec<SourceInfo>>,
-    updates_tx: tokio::sync::mpsc::Sender<SourceUpdate>,
+    updates_tx: Option<tokio::sync::mpsc::Sender<SourceUpdate>>,
 ) -> ThumbnailStream {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_for_thread = stop.clone();
@@ -1004,7 +1005,7 @@ fn run_stream(
     session_key: String,
     requested: u32,
     init_tx: tokio::sync::oneshot::Sender<Vec<SourceInfo>>,
-    updates_tx: tokio::sync::mpsc::Sender<SourceUpdate>,
+    updates_tx: Option<tokio::sync::mpsc::Sender<SourceUpdate>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
@@ -1089,6 +1090,11 @@ fn run_stream(
     if init_tx.send(initial).is_err() {
         return Ok(());
     }
+    // Capturing every source over and over is wasted on a picker that shows
+    // no thumbnails.
+    let Some(updates_tx) = updates_tx else {
+        return Ok(());
+    };
 
     // Round-robin refresh. Short sleep between captures keeps CPU bounded
     // and avoids starving the compositor / cursor when many windows are

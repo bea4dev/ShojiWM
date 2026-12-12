@@ -391,7 +391,11 @@ impl ScreenCast {
         // discovery + first thumbnails, then keeps refreshing each source in
         // round-robin until the returned handle is dropped.
         let (init_tx, init_rx) = tokio::sync::oneshot::channel();
-        let thumbnail_tx = self.inner.thumbnail_tx.clone();
+        let thumbnail_tx = self
+            .inner
+            .picker
+            .shows_thumbnails()
+            .then(|| self.inner.thumbnail_tx.clone());
         let stream_guard =
             sources::start_thumbnail_stream(session_key.clone(), requested, init_tx, thumbnail_tx);
         let picker_cancelled = cancelled.clone();
