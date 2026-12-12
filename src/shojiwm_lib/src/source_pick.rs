@@ -94,6 +94,9 @@ pub struct SourcePickWindowSnapshot {
     pub id: String,
     pub title: String,
     pub app_id: String,
+    /// What `ext-foreign-toplevel-list-v1` calls it, for a picker that
+    /// shows thumbnails through `ext-image-copy-capture-v1`.
+    pub toplevel_identifier: String,
 }
 
 /// A pick the config is asked to answer ([`RuntimeEvent::SourcePick`]).
@@ -139,6 +142,7 @@ impl SourcePickRequestSnapshot {
                     "kind": "window",
                     "title": window.title,
                     "app_id": window.app_id,
+                    "toplevel_identifier": window.toplevel_identifier,
                 })
             }))
             .collect::<Vec<_>>();
@@ -228,6 +232,7 @@ impl ShojiWM {
                     id: window_id,
                     title: portal_window.title.clone(),
                     app_id: portal_window.app_id.clone(),
+                    toplevel_identifier: portal_window.identifier.clone(),
                 })
             })
             .collect();
@@ -345,5 +350,28 @@ mod tests {
         assert_eq!(request.kind, SourcePickKind::Screenshot);
         assert_eq!(request.outputs[0].name, "DP-1");
         assert!(request.windows.is_empty());
+    }
+
+    #[test]
+    fn picker_json_names_windows_by_both_ids() {
+        let request = SourcePickRequestSnapshot {
+            id: 1,
+            kind: SourcePickKind::Screencast,
+            app_id: "obs".into(),
+            prefer_windows: true,
+            outputs: Vec::new(),
+            windows: vec![SourcePickWindowSnapshot {
+                id: "w-1".into(),
+                title: "Notes".into(),
+                app_id: "foot".into(),
+                toplevel_identifier: "ext-1".into(),
+            }],
+        };
+        let json: serde_json::Value = serde_json::from_str(&request.picker_json()).unwrap();
+        let window = &json["sources"][0];
+        assert_eq!(window["id"], "w-1");
+        assert_eq!(window["kind"], "window");
+        assert_eq!(window["toplevel_identifier"], "ext-1");
+        assert_eq!(json["prefer"], "window");
     }
 }

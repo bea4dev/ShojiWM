@@ -136,7 +136,9 @@ portal runs as a systemd user service). The portal runs it with `sh -c`,
 writes one JSON object to its stdin (`app_id`, `prefer` = `"window"` or
 `"screen"`, and `sources`: outputs with `id`, `kind: "output"`, `name`,
 `description`, `x`, `y`, `width`, `height`, `refresh_mhz`, and windows with
-`id`, `kind: "window"`, `title`, `app_id`), then closes stdin. The program
+`id`, `kind: "window"`, `title`, `app_id`, `toplevel_identifier`, the
+window's `ext-foreign-toplevel-list-v1` identifier for thumbnails), then closes
+stdin. The program
 prints the `id` of the chosen source on the first line of stdout and exits
 with status 0. Any other result cancels the request. If the requesting app
 closes the session first, the portal kills the program and everything it

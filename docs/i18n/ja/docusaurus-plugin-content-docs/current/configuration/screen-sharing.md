@@ -44,7 +44,7 @@ COMPOSITOR.portal.onSourcePick((request, context) => {
 | `appId` | 要求したアプリ。不明なら `""` |
 | `prefer` | アプリがウィンドウのみを求めたときは `"window"`、それ以外は `"screen"` |
 | `outputs` | `{name, description, x, y, width, height, refreshMhz}` |
-| `windows` | `{id, title, appId}`。`id` はウィンドウスナップショットと同じ ShojiWM のウィンドウ ID |
+| `windows` | `{id, title, appId, toplevelIdentifier}`。`id` はウィンドウスナップショットと同じ ShojiWM のウィンドウ ID。`toplevelIdentifier` は `ext-foreign-toplevel-list-v1` での識別子で、`ext-image-copy-capture-v1` でサムネイルを撮るのに使えます |
 | `toPickerJson()` | `SHOJIWM_PORTAL_PICKER` 用のプログラムが受け取る形の要求 |
 
 ハンドラは時間をかけて構いません（ユーザーがダイアログで選んでいる間など）。

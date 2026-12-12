@@ -45,7 +45,7 @@ The request holds:
 | `appId` | The asking app, `""` if unknown |
 | `prefer` | `"window"` when the app asked for windows only, else `"screen"` |
 | `outputs` | `{name, description, x, y, width, height, refreshMhz}` |
-| `windows` | `{id, title, appId}`; `id` is ShojiWM's window id, as window snapshots carry it |
+| `windows` | `{id, title, appId, toplevelIdentifier}`; `id` is ShojiWM's window id, as window snapshots carry it, and `toplevelIdentifier` is the window's `ext-foreign-toplevel-list-v1` identifier, for thumbnails through `ext-image-copy-capture-v1` |
 | `toPickerJson()` | The request as a `SHOJIWM_PORTAL_PICKER` program reads it |
 
 The handler may take its time, for example while the user chooses in a dialog.

@@ -134,7 +134,8 @@ xdg-desktop-portal（1.22 で確認）は、Access ポータルもある場合�
 `app_id`、`prefer`（`"window"` か `"screen"`）、`sources` です。`sources` の
 出力には `id`、`kind: "output"`、`name`、`description`、`x`、`y`、`width`、
 `height`、`refresh_mhz` が、ウィンドウには `id`、`kind: "window"`、`title`、
-`app_id` があります。プログラムは選んだソースの `id` を標準出力の1行目に書き、
+`app_id`、`toplevel_identifier`（サムネイル用の `ext-foreign-toplevel-list-v1`
+での識別子）があります。プログラムは選んだソースの `id` を標準出力の1行目に書き、
 終了ステータス 0 で終了します。それ以外の結果はすべて要求のキャンセルになります。
 要求したアプリが先にセッションを閉じた場合、ポータルはそのプログラムと、
 それが起動したものをすべて終了させます。

@@ -7654,6 +7654,7 @@ COMPOSITOR.portal.onSourcePick(async (request, context) => {
                 id: "w-1".into(),
                 title: "Notes".into(),
                 app_id: "foot".into(),
+                toplevel_identifier: "ext-1".into(),
             }],
         };
         for (id, app_id) in [

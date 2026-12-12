@@ -106,6 +106,7 @@ function pickerJson(raw: RawSourcePickRequest): string {
       kind: "window",
       title: window.title,
       app_id: window.appId,
+      toplevel_identifier: window.toplevelIdentifier,
     })),
   ];
   return `${JSON.stringify({

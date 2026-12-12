@@ -2290,6 +2290,13 @@ export interface SourcePickWindow {
   readonly id: string;
   readonly title: string;
   readonly appId: string;
+  /**
+   * What `ext-foreign-toplevel-list-v1` calls it: a picker can show a
+   * thumbnail of it through `ext-image-copy-capture-v1`.
+   * `ext-foreign-toplevel-list-v1` での識別子。ピッカーはこれを使って
+   * `ext-image-copy-capture-v1` でサムネイルを表示できます。
+   */
+  readonly toplevelIdentifier: string;
 }
 
 /**

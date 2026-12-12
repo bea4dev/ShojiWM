@@ -15,7 +15,8 @@
 //!     "sources": [
 //!       {"id": "DP-1", "kind": "output", "name": "DP-1", "description": "...",
 //!        "x": 0, "y": 0, "width": 2560, "height": 1440, "refresh_mhz": 144000},
-//!       {"id": "<toplevel identifier>", "kind": "window", "title": "...", "app_id": "..."}
+//!       {"id": "<toplevel identifier>", "kind": "window", "title": "...", "app_id": "...",
+//!        "toplevel_identifier": "<the same>"}
 //!     ]
 //!   }
 //!   ```
@@ -216,6 +217,7 @@ fn request_json(app_id: &str, sources: &[SourceInfo], prefer_windows: bool) -> V
                 "kind": "window",
                 "title": t.title,
                 "app_id": t.app_id,
+                "toplevel_identifier": source.id(),
             }),
         })
         .collect();
