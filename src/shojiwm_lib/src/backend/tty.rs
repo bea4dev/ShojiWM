@@ -2595,6 +2595,9 @@ fn schedule_powered_off_frame_callbacks(
         let sequence = surface.frame_callback_sequence;
         let output = surface.output.clone();
         let now = Duration::from(state.clock.now());
+        // A dark output never repaints; its windows' FIFO barriers clear with these
+        // throttled frame callbacks, so their clients keep going as slowly.
+        state.signal_post_repaint_barriers(&output);
         state.send_primary_frame_callbacks_for_output(&output, now, Some(sequence));
         let _ = state.display_handle.flush_clients();
         TimeoutAction::ToDuration(POWERED_OFF_FRAME_CALLBACK_INTERVAL)
@@ -14911,6 +14914,10 @@ fn schedule_estimated_vblank_callback(
                         "tty frame liveness: estimated vblank sending primary-only callbacks",
                     );
                 }
+                // A latching deadline passed with nothing to repaint: the FIFO barriers
+                // of what the output shows clear all the same, else a client whose
+                // frame brought no damage waits for them until something else repaints.
+                state.signal_post_repaint_barriers(&output);
                 state.send_primary_frame_callbacks_for_output(
                     &output,
                     callback_time,

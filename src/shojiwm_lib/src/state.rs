@@ -744,6 +744,11 @@ pub struct ShojiWM {
     pub icon_rasterizer: IconRasterizer,
     pub display_config: DisplayConfig,
     pub clock: Clock<Monotonic>,
+    /// Releases the presentation barriers of windows drawn on no output (see
+    /// `schedule_hidden_window_barriers`), with the clock time it fires at.
+    pub hidden_barrier_timer: Option<(smithay::reexports::calloop::RegistrationToken, Duration)>,
+    /// When those barriers were last released; the next release waits for the interval.
+    pub hidden_barrier_released_at: Option<Duration>,
     pub fps_counter: crate::backend::fps_counter::FpsCounter,
 
     pub xwayland_shell_state: XWaylandShellState,
@@ -2145,6 +2150,8 @@ impl ShojiWM {
             // SSD rendering is available, so prefer compositor-side decorations by default.
             display_config: DisplayConfig::from_env(),
             clock,
+            hidden_barrier_timer: None,
+            hidden_barrier_released_at: None,
             fps_counter: crate::backend::fps_counter::FpsCounter::new(),
 
             xwayland_shell_state,

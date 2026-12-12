@@ -830,6 +830,19 @@ impl CompositorHandler for ShojiWM {
                     "frame liveness: idle window commit ignored for redraw",
                 );
             }
+            // No repaint clears the FIFO barrier this commit set on a window drawn on no
+            // output; left set, the client's next frame waits for it for good.
+            let holds_fifo_barrier = with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<smithay::wayland::fifo::FifoBarrierCachedState>()
+                    .current()
+                    .barrier
+                    .is_some()
+            });
+            if holds_fifo_barrier && !self.window_drawn_on_any_output(&window) {
+                self.schedule_hidden_window_barriers();
+            }
         }
 
         // `xdg_shell::handle_commit` schedules its own redraw for popup commits (both the
@@ -944,6 +957,8 @@ impl CompositorHandler for ShojiWM {
                 state.loop_handle.insert_idle(|state| {
                     let loop_handle = state.loop_handle.clone();
                     crate::backend::tty::arm_commit_timing_timers(state, &loop_handle);
+                    // The output timers above only see windows they draw.
+                    state.schedule_hidden_window_barriers();
                 });
             }
         });

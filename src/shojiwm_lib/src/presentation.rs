@@ -205,6 +205,44 @@ fn frame_liveness_debug_enabled() -> bool {
         .is_some_and(|value| value != "0" && !value.is_empty())
 }
 
+/// How often the presentation barriers of windows drawn on no output are
+/// released: the throttle of frame callbacks off the primary output.
+const HIDDEN_WINDOW_BARRIER_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Whether the surface tree of `window` holds a FIFO barrier or a commit
+/// waiting for a commit-timing deadline.
+fn window_holds_presentation_barrier(window: &Window) -> bool {
+    window_barrier_due(window).is_some()
+}
+
+/// When the earliest presentation barrier of `window`'s surface tree asks to
+/// be released (clock time; zero for a FIFO barrier, due at once), or `None`
+/// if it holds none.
+fn window_barrier_due(window: &Window) -> Option<Duration> {
+    let mut due: Option<Duration> = None;
+    window.with_surfaces(|_, states| {
+        let surface_due = if states
+            .cached_state
+            .get::<FifoBarrierCachedState>()
+            .current()
+            .barrier
+            .is_some()
+        {
+            Some(Duration::ZERO)
+        } else {
+            states
+                .data_map
+                .get::<CommitTimerBarrierStateUserData>()
+                .and_then(|commit_timer| commit_timer.lock().unwrap().next_deadline())
+                .map(|deadline| Duration::from(Time::<Monotonic>::from(deadline)))
+        };
+        if let Some(surface_due) = surface_due {
+            due = Some(due.map_or(surface_due, |due| due.min(surface_due)));
+        }
+    });
+    due
+}
+
 fn frame_throttle_debug_enabled() -> bool {
     crate::env_flag!("SHOJI_FRAME_THROTTLE_DEBUG")
 }
@@ -1025,6 +1063,7 @@ impl ShojiWM {
         let debug_scale = scale_notify_debug_enabled();
         let debug_fifo = fifo_debug_enabled();
         let debug_mpv = mpv_frame_debug_enabled();
+        let mut hidden_window_holds_barrier = false;
         self.space.elements().for_each(|window| {
             if self.window_frame_processing_applies_to_output(window, output) {
                 let app_id = window
@@ -1097,38 +1136,19 @@ impl ShojiWM {
                         );
                     }
                 });
-            } else if !self
-                .space
-                .outputs()
-                .any(|other| self.window_frame_processing_applies_to_output(window, other))
+            } else if !hidden_window_holds_barrier
+                && window_holds_presentation_barrier(window)
+                && !self.window_drawn_on_any_output(window)
             {
-                // Drawn on no output (minimized, a hidden tab, hidden by the config): its
-                // FIFO barriers are cleared at this output's refresh all the same. Left set, a
-                // client that draws while hidden (a FIFO present mode) waits for them for
-                // good and freezes.
-                window.with_surfaces(|surface, states| {
-                    let fifo_barrier = states
-                        .cached_state
-                        .get::<FifoBarrierCachedState>()
-                        .current()
-                        .barrier
-                        .take();
-                    if let Some(fifo_barrier) = fifo_barrier {
-                        if debug_fifo {
-                            info!(
-                                surface = ?surface.id(),
-                                output = %output.name(),
-                                "fifo barrier signaled for a window drawn on no output"
-                            );
-                        }
-                        fifo_barrier.signal();
-                        if let Some(client) = surface.client() {
-                            clients.insert(client.id(), client);
-                        }
-                    }
-                });
+                // Drawn on no output (minimized, a hidden tab, hidden by the config): no
+                // repaint clears its barriers. This is where a window hidden while holding
+                // one is seen; `release_hidden_window_barriers` releases them.
+                hidden_window_holds_barrier = true;
             }
         });
+        if hidden_window_holds_barrier {
+            self.schedule_hidden_window_barriers();
+        }
 
         let map = layer_map_for_output(output);
         for layer_surface in map.layers().filter(|layer| layer_surface_is_mapped(layer)) {
@@ -1260,6 +1280,122 @@ impl ShojiWM {
             self.client_compositor_state(&client)
                 .blocker_cleared(self, &dh);
         }
+    }
+
+    /// Whether some output draws `window`. One that none does never reaches a
+    /// repaint that would clear its presentation barriers.
+    pub fn window_drawn_on_any_output(&self, window: &Window) -> bool {
+        self.space
+            .outputs()
+            .any(|output| self.window_frame_processing_applies_to_output(window, output))
+    }
+
+    /// Arms the release of the presentation barriers (wp_fifo_v1,
+    /// wp_commit_timing_v1) of windows drawn on no output. Left alone, a
+    /// client that draws while hidden waits for them for good and freezes; the
+    /// protocols let a compositor ignore them for such a surface. Releases are
+    /// at most one per `HIDDEN_WINDOW_BARRIER_INTERVAL`, so a client that keeps
+    /// drawing while hidden is throttled like it would be by frame callbacks
+    /// instead of running at the refresh rate; a single redraw after a long
+    /// quiet spell is released at once.
+    pub fn schedule_hidden_window_barriers(&mut self) {
+        let mut due: Option<Duration> = None;
+        for window in self.space.elements() {
+            let Some(window_due) = window_barrier_due(window) else {
+                continue;
+            };
+            if due.is_some_and(|due| due <= window_due) || self.window_drawn_on_any_output(window) {
+                continue;
+            }
+            due = Some(window_due);
+        }
+        let Some(due) = due else {
+            return;
+        };
+
+        let now = Duration::from(self.clock.now());
+        let earliest = self.hidden_barrier_released_at.map_or(now, |released_at| {
+            released_at + HIDDEN_WINDOW_BARRIER_INTERVAL
+        });
+        let at = due.max(earliest).max(now);
+        if let Some((token, armed_at)) = self.hidden_barrier_timer {
+            if armed_at <= at {
+                return;
+            }
+            self.loop_handle.remove(token);
+            self.hidden_barrier_timer = None;
+        }
+
+        let timer = smithay::reexports::calloop::timer::Timer::from_duration(at - now);
+        match self.loop_handle.insert_source(timer, |_, _, state| {
+            state.hidden_barrier_timer = None;
+            state.release_hidden_window_barriers();
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        }) {
+            Ok(token) => self.hidden_barrier_timer = Some((token, at)),
+            Err(error) => {
+                tracing::warn!(?error, "failed to arm the hidden window barrier release");
+            }
+        }
+    }
+
+    /// Clears the FIFO barriers of windows drawn on no output and releases
+    /// their commit-timing barriers that are due; see
+    /// `schedule_hidden_window_barriers`.
+    fn release_hidden_window_barriers(&mut self) {
+        #[allow(clippy::mutable_key_type)]
+        let mut clients: HashMap<ClientId, Client> = HashMap::new();
+        let now = self.clock.now();
+        let debug_fifo = fifo_debug_enabled();
+
+        for window in self.space.elements() {
+            if window_barrier_due(window).is_none() || self.window_drawn_on_any_output(window) {
+                continue;
+            }
+            window.with_surfaces(|surface, states| {
+                let fifo_barrier = states
+                    .cached_state
+                    .get::<FifoBarrierCachedState>()
+                    .current()
+                    .barrier
+                    .take();
+                let fifo_signaled = fifo_barrier.is_some();
+                if let Some(fifo_barrier) = fifo_barrier {
+                    fifo_barrier.signal();
+                }
+                let commit_timer_signaled = states
+                    .data_map
+                    .get::<CommitTimerBarrierStateUserData>()
+                    .is_some_and(|commit_timer| commit_timer.lock().unwrap().signal_until(now));
+                if !(fifo_signaled || commit_timer_signaled) {
+                    return;
+                }
+                if debug_fifo {
+                    info!(
+                        surface = ?surface.id(),
+                        fifo_signaled,
+                        commit_timer_signaled,
+                        "barriers released for a window drawn on no output"
+                    );
+                }
+                if let Some(client) = surface.client() {
+                    clients.insert(client.id(), client);
+                }
+            });
+        }
+
+        if !clients.is_empty() {
+            self.hidden_barrier_released_at = Some(Duration::from(now));
+            let dh = self.display_handle.clone();
+            for client in clients.into_values() {
+                self.client_compositor_state(&client)
+                    .blocker_cleared(self, &dh);
+            }
+            let _ = self.display_handle.flush_clients();
+        }
+        // Commit-timing deadlines still ahead, and barriers the commits just
+        // released set, arm the next release.
+        self.schedule_hidden_window_barriers();
     }
 
     pub fn post_repaint(
