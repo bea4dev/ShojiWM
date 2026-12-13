@@ -1640,7 +1640,24 @@ pub fn init_winit(
                         }
                     }
 
-                    backend.window().request_redraw();
+                    // Redraw only when there is something to show. Asking
+                    // unconditionally makes nested mode render as fast as the CPU
+                    // allows: an idle nested session with nothing on screen
+                    // measured 99.9% of a core (stock build), so every idle
+                    // second was spent recompositing an unchanged frame.
+                    //
+                    // Damage, pending image captures and queued screencopy all
+                    // arrive as events; while any of them exists another frame is
+                    // owed. Otherwise the loop goes back to waiting, and input or
+                    // client commits wake it again.
+                    let pending_capture = !state.image_copy_capture_pending.is_empty()
+                        || state
+                            .space
+                            .outputs()
+                            .any(|output| state.screencopy_state.has_screencopy_for_output(output));
+                    if !damage.is_empty() || pending_capture {
+                        backend.window().request_redraw();
+                    }
                 }
                 WinitEvent::CloseRequested => {
                     state.shutdown();
