@@ -1327,13 +1327,16 @@ impl Workspace {
         Some(candidates[0].0 as i64 - direction as i64)
     }
 
-    pub fn focus_active_window(&self) {
-        if let Some(active) = self
+    /// Whether there was an active window to focus.
+    pub fn focus_active_window(&self) -> bool {
+        let Some(active) = self
             .active_window
             .filter(|active| self.windows.contains(active))
-        {
-            active.focus();
-        }
+        else {
+            return false;
+        };
+        active.focus();
+        true
     }
 
     pub fn should_tile(&self, window: Window) -> bool {
