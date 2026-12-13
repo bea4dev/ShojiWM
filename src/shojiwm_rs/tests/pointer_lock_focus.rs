@@ -165,3 +165,49 @@ fn a_lock_follows_its_window_keyboard_focus() {
     session.roundtrip();
     assert_eq!(events(), ["locked", "unlocked", "locked"]);
 }
+
+#[test]
+fn ending_a_popup_pointer_grab_over_parent_does_not_deadlock() {
+    let mut session = common::Session::new(setup);
+    let (_surface, parent) = session.map_toplevel_with_xdg_surface("app", 300, 200);
+    session.state.refresh_window_decorations().unwrap();
+    let app_window = COMPOSITOR.window.list()[0];
+    app_window.focus();
+    session.roundtrip();
+    session.state.refresh_window_decorations().unwrap();
+
+    let window = session.state.space.elements().next().cloned().unwrap();
+    let geometry = session.state.space.element_geometry(&window).unwrap();
+    let centre = geometry.loc.to_f64() + geometry.size.to_f64().downscale(2.0).to_point();
+    session
+        .state
+        .process_input_event(InputEvent::<Mouse>::PointerMotionAbsolute {
+            event: Absolute {
+                time: 0,
+                x: centre.x / 1024.0,
+                y: centre.y / 768.0,
+            },
+        });
+
+    let (menu, popup) = session.open_grabbing_window_popup(&parent);
+
+    // Client closes its popup while the pointer stays over the parent window.
+    // The next pointer motion unsets `PopupPointerGrab` while `PointerHandle`
+    // is locked; smithay restores keyboard focus to the parent inside
+    // `PopupPointerGrab::unset`, triggering `SeatHandler::focus_changed`.
+    popup.destroy();
+    menu.destroy();
+    session.roundtrip();
+    session.state.cleanup_popups_with_debug("test");
+
+    session
+        .state
+        .process_input_event(InputEvent::<Mouse>::PointerMotionAbsolute {
+            event: Absolute {
+                time: 1,
+                x: (centre.x + 2.0) / 1024.0,
+                y: (centre.y + 2.0) / 768.0,
+            },
+        });
+    session.roundtrip();
+}
