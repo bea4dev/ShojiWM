@@ -198,7 +198,10 @@ impl ShojiWM {
     ) {
         use crate::runtime_key_binding::ModifierClass;
         let previous = std::mem::replace(&mut self.current_keyboard_modifiers, modifiers);
-        if self.session_lock_active || self.runtime_input_grab.is_some() {
+        if self.session_lock_active
+            || self.runtime_input_grab.is_some()
+            || self.keyboard_shortcuts_inhibited()
+        {
             return;
         }
         for (class, was_down, is_down) in [
@@ -216,6 +219,18 @@ impl ShojiWM {
                 }
             }
         }
+    }
+
+    /// Whether the surface with keyboard focus holds an active
+    /// `zwp_keyboard_shortcuts_inhibitor_v1`: its keys then reach it instead
+    /// of firing the compositor's key bindings.
+    pub(crate) fn keyboard_shortcuts_inhibited(&self) -> bool {
+        use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+        self.seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface))
+            .is_some_and(|inhibitor| inhibitor.is_active())
     }
 
     /// Run the modifier bindings queued by key input or a modifier change.
@@ -1291,7 +1306,12 @@ impl ShojiWM {
                         crate::runtime_key_binding::RuntimeKeyBindingPhase::Release
                     }
                 };
-                let runtime_key_bindings = self.runtime_key_bindings.clone();
+                let shortcuts_inhibited = self.keyboard_shortcuts_inhibited();
+                let runtime_key_bindings = if shortcuts_inhibited {
+                    Vec::new()
+                } else {
+                    self.runtime_key_bindings.clone()
+                };
 
                 let action = self
                     .seat
@@ -1418,6 +1438,21 @@ impl ShojiWM {
                                 .find(|binding| binding.matches(key_phase, modifiers, &handle, keycode))
                             {
                                 return data.key_binding_filter_result(binding);
+                            }
+
+                            // An inhibiting client gets every key but VT
+                            // switching, the way out of a client that never
+                            // lets go.
+                            if shortcuts_inhibited {
+                                return match vt_switch_target(modifiers, &handle) {
+                                    Some(vt)
+                                        if key_phase
+                                            == crate::runtime_key_binding::RuntimeKeyBindingPhase::Press =>
+                                    {
+                                        FilterResult::Intercept(KeyboardAction::ChangeVt(vt))
+                                    }
+                                    _ => FilterResult::Forward,
+                                };
                             }
 
                             if matches!(
@@ -3031,6 +3066,17 @@ impl ShojiWM {
             xdg_state_changed,
             invoked,
         );
+        // A client's own request gets its configure before the client's next `wl_display.sync`
+        // is answered, rather than at the next frame's refresh. SDL3 treats the fullscreen
+        // change as settled at that sync: Moonlight checks the fullscreen flag right after and
+        // only inhibits the compositor's shortcuts if it is set.
+        if source == crate::ssd::WindowStateRequestSourceSnapshot::ClientCsd
+            && self
+                .pending_xdg_state_configure_window_ids
+                .contains(&snapshot.id)
+        {
+            let _ = self.refresh_window_decorations();
+        }
         tracing::info!(
             window_id = %snapshot.id,
             invoked,
