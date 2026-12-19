@@ -8,7 +8,11 @@ use std::cell::RefCell;
 
 use common::mouse::{Absolute, Button, Mouse};
 use shojiwm_rs::prelude::*;
-use smithay::backend::input::InputEvent;
+use smithay::{
+    backend::input::{InputEvent, KeyState, Keycode},
+    input::keyboard::FilterResult,
+    utils::SERIAL_COUNTER,
+};
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     protocol::{wl_pointer, wl_seat},
@@ -26,6 +30,21 @@ fn setup() {
     // What the test asks of a window from outside a callback is collected
     // on the scheduler's next turn, and a timer keeps it turning.
     set_interval(1.0, || {});
+}
+
+fn tap_key(session: &mut common::Session) {
+    let keyboard = session.state.seat.get_keyboard().unwrap();
+    for state in [KeyState::Pressed, KeyState::Released] {
+        keyboard.input::<(), _>(
+            &mut session.state,
+            Keycode::new(30 + 8),
+            state,
+            SERIAL_COUNTER.next_serial(),
+            0,
+            |_, _, _| FilterResult::Forward,
+        );
+    }
+    session.roundtrip();
 }
 
 impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for common::Client {
@@ -190,6 +209,8 @@ fn ending_a_popup_pointer_grab_over_parent_does_not_deadlock() {
         });
 
     let (menu, popup) = session.open_grabbing_window_popup(&parent);
+    // PopupKeyboardGrab moves focus to the popup only on the first key event.
+    tap_key(&mut session);
 
     // Client closes its popup while the pointer stays over the parent window.
     // The next pointer motion unsets `PopupPointerGrab` while `PointerHandle`
