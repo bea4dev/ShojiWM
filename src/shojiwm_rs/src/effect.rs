@@ -397,9 +397,16 @@ impl From<ShaderStage> for Stage {
 }
 
 pub fn dual_kawase_blur(radius: i32, passes: i32) -> Stage {
+    dual_kawase_blur_scaled(radius, passes, 1.0)
+}
+
+/// [`dual_kawase_blur`] processed at `scale` times the resolution (`0.1..=1.0`). The width of
+/// the blur does not depend on it: `0.5` looks nearly the same for much less GPU time.
+pub fn dual_kawase_blur_scaled(radius: i32, passes: i32, scale: f32) -> Stage {
     Stage::Blur(BackdropBlur {
         radius: radius.max(0),
         passes: passes.clamp(0, 8),
+        scale: BackdropBlur::clamp_scale(scale),
     })
 }
 
@@ -756,7 +763,8 @@ mod tests {
             compiled.blur_stage(),
             Some(BackdropBlur {
                 radius: 4,
-                passes: 2
+                passes: 2,
+                scale: 1.0
             })
         );
         let shader = compiled.last_shader_stage().unwrap();

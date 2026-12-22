@@ -450,6 +450,11 @@ export function noise(
  * 実行します。`passes` を増やすとブラー範囲が広がり、`radius` を増やすと各パスの
  * サンプリング間隔が広がります。出発点として `{ passes: 3, radius: 4 }` が適切です。
  *
+ * `scale: 0.5` processes the blur at half resolution: nearly the same look for
+ * much less GPU time, which matters for large or often moving surfaces.
+ * `scale: 0.5` はブラーを半分の解像度で処理します。見た目をほぼ保ったまま GPU 時間を
+ * 大きく減らせるため、大きな面やよく動く面に有効です。
+ *
  * @example
  * ```ts
  * pipeline: [dualKawaseBlur({ passes: 4, radius: 3 })]
@@ -462,6 +467,7 @@ export function dualKawaseBlur(
     kind: "dual-kawase-blur",
     radius: options.radius,
     passes: options.passes,
+    scale: options.scale,
   };
 }
 

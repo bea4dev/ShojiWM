@@ -337,7 +337,7 @@ COMPOSITOR.effect.window = () => ({
 
 | ステージ | 目的 |
 | --- | --- |
-| `dualKawaseBlur({radius, passes})` | 高速で広いブラー |
+| `dualKawaseBlur({radius, passes, scale})` | 高速で広いブラー |
 | `shaderStage(shader, {uniforms, textures})` | カスタム GLSL フラグメントシェーダーを実行 |
 | `noise({...})` | フィルムグレイン風のノイズを追加 |
 | `save(name)` / `blend(input, {...})` | 中間結果の保存／合成 |
@@ -348,6 +348,15 @@ COMPOSITOR.effect.window = () => ({
 `dualKawaseBlur`の`radius`はデフォルト`8`でサンプリング間隔を制御し、`passes`は
 デフォルト`2`でダウン／アップサンプルの深さを制御します（`0`〜`8`に制限）。どちらを
 変更しても`capturePadding`や`damagePadding`は自動変更されません。
+
+`scale`はデフォルト`1`で、ブラーを処理する解像度を制御します（`0.1`〜`1`に制限）。
+`dualKawaseBlur({radius: 4, passes: 2, scale: 0.5})`は、`scale`なしとほぼ同じ見た目の
+まま GPU 時間を大きく減らします。高リフレッシュレートのモニターでウィンドウ全面を
+ぼかす場合など、大きなブラーが動く場面で特に有効です。ブラーの幅は`scale`によって
+変わらないので、`radius`や`passes`の調整は不要です。影響を受けるのはブラーだけで、
+前後のステージは等倍のテクスチャを受け渡します。効果が最も大きいのはブラーだけの
+パイプラインで、後ろにステージがある場合は、先に等倍へ戻す処理が入ります。`0.5`より
+小さい値では、細かい模様が動くときにちらつくことがあります。
 
 `shaderStage` はシェーダー（パス、または `loadShader(path)` ハンドル）に加えて、
 `uniforms`（シェーダーに渡す数値・色）と `textures`（名前で束縛する追加のソース

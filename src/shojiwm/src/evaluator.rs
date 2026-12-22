@@ -9512,6 +9512,7 @@ COMPOSITOR.event.onPointerMoveAsync(() => {});
                 EffectStage::DualKawaseBlur(BackdropBlur {
                     radius: 4,
                     passes: 2,
+                    scale: 1.0,
                 }),
                 EffectStage::Shader(ShaderStage {
                     shader: ShaderModule {

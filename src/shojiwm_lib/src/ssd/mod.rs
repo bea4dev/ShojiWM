@@ -1285,10 +1285,42 @@ pub struct WindowEffectConfig {
     pub behind_subsurfaces: Option<WindowEffectSlot>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BackdropBlur {
     pub radius: i32,
     pub passes: i32,
+    /// Resolution the blur is processed at, relative to its input. The width
+    /// of the blur does not depend on it. See [`Self::clamp_scale`].
+    pub scale: f32,
+}
+
+impl BackdropBlur {
+    /// Keeps `scale` in the supported `0.1..=1.0`; anything unusable means full resolution.
+    pub fn clamp_scale(scale: f32) -> f32 {
+        if scale.is_finite() {
+            scale.clamp(0.1, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// The scale when the blur really runs below full resolution.
+    pub fn reduced_scale(&self) -> Option<f32> {
+        (self.radius > 0 && self.passes > 0 && self.scale < 1.0).then_some(self.scale)
+    }
+}
+
+impl EffectStage {
+    /// Whether this stage reads the backdrop itself, not just the output of the stage before it.
+    fn uses_backdrop(&self) -> bool {
+        match self {
+            Self::Blend { input, .. } => input.uses_backdrop(),
+            Self::Shader(shader) => shader.textures.values().any(EffectInput::uses_backdrop),
+            Self::Unit(effect) => effect.uses_backdrop_input(),
+            Self::RenderTo { effect, .. } => effect.uses_backdrop_input(),
+            _ => false,
+        }
+    }
 }
 
 impl CompiledEffect {
@@ -1313,16 +1345,19 @@ impl CompiledEffect {
     }
 
     pub fn uses_backdrop_input(&self) -> bool {
-        self.input.uses_backdrop()
-            || self.pipeline.iter().any(|stage| match stage {
-                EffectStage::Blend { input, .. } => input.uses_backdrop(),
-                EffectStage::Shader(shader) => {
-                    shader.textures.values().any(EffectInput::uses_backdrop)
-                }
-                EffectStage::Unit(effect) => effect.uses_backdrop_input(),
-                EffectStage::RenderTo { effect, .. } => effect.uses_backdrop_input(),
-                _ => false,
-            })
+        self.input.uses_backdrop() || self.pipeline.iter().any(EffectStage::uses_backdrop)
+    }
+
+    /// The scale of a leading reduced-resolution blur that is the only reader of the backdrop.
+    /// The backdrop can then be captured small to begin with.
+    pub fn reduced_backdrop_scale(&self) -> Option<f32> {
+        let (EffectInput::Backdrop, Some((EffectStage::DualKawaseBlur(blur), rest))) =
+            (&self.input, self.pipeline.split_first())
+        else {
+            return None;
+        };
+        blur.reduced_scale()
+            .filter(|_| !rest.iter().any(EffectStage::uses_backdrop))
     }
 
     pub fn uses_xray_backdrop_input(&self) -> bool {

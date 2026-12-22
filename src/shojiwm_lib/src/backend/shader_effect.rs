@@ -783,7 +783,13 @@ fn with_gpu_timing_gl_span<R>(
 // opacity without materializing another full-area texture.
 enum BackdropFinishMode {
     Materialize,
-    DeferToDisplay,
+    /// The result may also be smaller than the working size (a reduced-resolution blur); it
+    /// still covers the same area and the display draw scales it up.
+    DeferToDisplay {
+        /// The backdrop was captured at [`next_blur_reduction`] of the working size, because
+        /// only a leading reduced-resolution blur reads it.
+        reduced_backdrop: bool,
+    },
 }
 
 pub(crate) fn with_gpu_timing_renderer_span<R>(
@@ -2168,6 +2174,13 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
         };
         let size =
             Size::<i32, Buffer>::from((actual_capture_rect.size.w, actual_capture_rect.size.h));
+        // The effect works in `size`; the capture itself is smaller when only a
+        // reduced-resolution blur is going to read it.
+        let reduced_scale = self.shader.reduced_backdrop_scale();
+        let capture_size = reduced_scale.map_or(size, |scale| {
+            let full = (size.w, size.h);
+            next_blur_reduction(full, reduced_blur_size(full, scale)).into()
+        });
         let sample_src = Rectangle::new(
             Point::from((
                 (dst.loc.x - actual_capture_rect.loc.x) as f64,
@@ -2183,7 +2196,7 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
         // `transformed_scratch` and rendered back upright below.
         let render_transform = frame.transformation();
         let blit_rect = render_transform.transform_rect_in(actual_capture_rect, &output_rect.size);
-        let blit_size = Size::<i32, Buffer>::from((blit_rect.size.w, blit_rect.size.h));
+        let blit_size = render_transform.transform_size(capture_size);
 
         {
             let mut guard = frame.renderer();
@@ -2191,9 +2204,9 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
             let recreate = inner
                 .framebuffer
                 .as_ref()
-                .is_none_or(|fb| fb.size() != size);
+                .is_none_or(|fb| fb.size() != capture_size);
             if recreate {
-                inner.framebuffer = Some(renderer.create_buffer(Fourcc::Abgr8888, size)?);
+                inner.framebuffer = Some(renderer.create_buffer(Fourcc::Abgr8888, capture_size)?);
             }
             if render_transform == Transform::Normal {
                 inner.transformed_scratch = None;
@@ -2208,7 +2221,7 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
                 }
             }
             inner.rendered = None;
-            inner.sample_src = Some(sample_src);
+            inner.sample_src = Some(scale_sample_region(sample_src, size, capture_size));
         }
 
         let framebuffer_texture = inner
@@ -2281,8 +2294,8 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
                     blit_rect.loc.y + blit_rect.size.h,
                     0,
                     0,
-                    blit_rect.size.w,
-                    blit_rect.size.h,
+                    blit_size.w,
+                    blit_size.h,
                     ffi::COLOR_BUFFER_BIT,
                     ffi::LINEAR,
                 );
@@ -2311,20 +2324,26 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
                 blit_target_texture,
                 render_transform.invert(),
                 &mut capture_target,
-                size,
+                capture_size,
             )?;
         }
 
-        let sample_src = inner.sample_src;
-        let effect_frame = match (self.frame.rect, sample_src) {
-            (Some(rect), Some(src)) => EffectFrame {
+        let effect_frame = match self.frame.rect {
+            Some(rect) => EffectFrame {
                 rect: Some(Rectangle::new(
-                    rect.loc + Point::from((src.loc.x.round() as i32, src.loc.y.round() as i32)),
+                    rect.loc
+                        + Point::from((
+                            sample_src.loc.x.round() as i32,
+                            sample_src.loc.y.round() as i32,
+                        )),
                     rect.size,
                 )),
                 ..self.frame
             },
-            _ => self.frame,
+            None => self.frame,
+        };
+        let finish_mode = BackdropFinishMode::DeferToDisplay {
+            reduced_backdrop: reduced_scale.is_some(),
         };
         let mut guard = frame.renderer();
         let renderer = guard.as_mut();
@@ -2340,12 +2359,12 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
                 layer_source,
                 signature,
                 (size.w, size.h),
-                sample_src,
+                Some(sample_src),
                 Some((dst.size.w, dst.size.h)),
                 &self.shader,
                 effect_frame,
                 pipeline,
-                BackdropFinishMode::DeferToDisplay,
+                finish_mode,
             )
         } else if let Some(popup_source) = self.popup_source.clone() {
             apply_effect_pipeline_cached_with_popup_source_and_finish_mode(
@@ -2354,12 +2373,12 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
                 None,
                 popup_source,
                 (size.w, size.h),
-                sample_src,
+                Some(sample_src),
                 Some((dst.size.w, dst.size.h)),
                 &self.shader,
                 effect_frame,
                 pipeline,
-                BackdropFinishMode::DeferToDisplay,
+                finish_mode,
             )
         } else {
             apply_effect_pipeline_cached_with_finish_mode(
@@ -2367,21 +2386,27 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
                 framebuffer_texture,
                 None,
                 (size.w, size.h),
-                sample_src,
+                Some(sample_src),
                 Some((dst.size.w, dst.size.h)),
                 &self.shader,
                 effect_frame,
                 pipeline,
-                BackdropFinishMode::DeferToDisplay,
+                finish_mode,
             )
         };
         match result {
             Ok(texture) => {
-                inner.sample_src = if texture.size() == size {
-                    sample_src
-                } else {
-                    Some(Rectangle::from_size(texture.size().to_f64()))
-                };
+                // Inputs drawn straight at the displayed size have no padding to crop. Anything
+                // else covers the whole capture, at whatever resolution.
+                inner.sample_src = Some(
+                    if texture.size() != size
+                        && effect_input_renders_directly_to_requested_size(&self.shader.input)
+                    {
+                        Rectangle::from_size(texture.size().to_f64())
+                    } else {
+                        scale_sample_region(sample_src, size, texture.size())
+                    },
+                );
                 inner.rendered = Some(texture);
             }
             Err(err) => {
@@ -5151,13 +5176,23 @@ fn run_effect_pipeline_inner(
     } else {
         ctx.size
     };
-    let mut current = resolve_effect_input(
-        renderer,
-        &effect.input,
-        ctx,
-        initial_input_size,
-        cache.as_deref_mut(),
-    )?;
+    // `current` always covers `current_size`, but may hold it at a lower resolution: before a
+    // leading reduced-resolution blur, and after a trailing one.
+    let mut current = if effect.input == EffectInput::Backdrop
+        && finish_mode
+            == (BackdropFinishMode::DeferToDisplay {
+                reduced_backdrop: true,
+            }) {
+        ctx.backdrop.clone()
+    } else {
+        resolve_effect_input(
+            renderer,
+            &effect.input,
+            ctx,
+            initial_input_size,
+            cache.as_deref_mut(),
+        )?
+    };
     let current_size = initial_input_size;
     let final_sample_region = if input_uses_requested_size {
         None
@@ -5200,7 +5235,7 @@ fn run_effect_pipeline_inner(
         gap_stage_readback(renderer, "pipeline-input", &current);
     }
 
-    for stage in &effect.pipeline {
+    for (stage_index, stage) in effect.pipeline.iter().enumerate() {
         let stage_label = match stage {
             EffectStage::Noise(_) => "noise",
             EffectStage::DualKawaseBlur(_) => "blur",
@@ -5221,15 +5256,22 @@ fn run_effect_pipeline_inner(
                 cache.as_deref_mut(),
             )?,
             EffectStage::DualKawaseBlur(blur) => {
-                let pyramid = cache.as_deref_mut().map(EffectPipelineCache::blur_pyramid);
-                preblur_backdrop_texture(
-                    renderer,
-                    current,
-                    current_size,
-                    blur.radius,
-                    blur.passes,
-                    pyramid,
-                )?
+                let blurred =
+                    apply_blur_stage(renderer, current, current_size, *blur, cache.as_deref_mut())?;
+                // The finish below, or the display draw, scales the last stage's output anyway.
+                let scaled_later = stage_index + 1 == effect.pipeline.len()
+                    && (effect.is_backdrop() || finish_mode != BackdropFinishMode::Materialize);
+                if scaled_later {
+                    blurred
+                } else {
+                    resample_effect_texture(
+                        renderer,
+                        blurred,
+                        current_size,
+                        cache.as_deref_mut(),
+                        "blur-upscale",
+                    )?
+                }
             }
             EffectStage::Shader(shader) => apply_texture_shader_stage(
                 renderer,
@@ -5370,11 +5412,12 @@ fn run_effect_pipeline_inner(
         if let Some(region) = final_sample_region {
             let target_size =
                 output_size.unwrap_or((region.size.w.round() as i32, region.size.h.round() as i32));
+            let source_region = scale_sample_region(region, current_size.into(), current.size());
             current = apply_texture_program_region(
                 renderer,
                 current,
                 target_size,
-                Some(region),
+                Some(source_region),
                 program,
                 effect_context_uniforms(
                     current_size,
@@ -6283,21 +6326,101 @@ fn gap_stage_readback(renderer: &mut GlesRenderer, label: &str, tex: &GlesTextur
     });
 }
 
-pub fn preblur_backdrop_texture(
+/// The size a blur at `scale` is processed at.
+fn reduced_blur_size(size: (i32, i32), scale: f32) -> (i32, i32) {
+    let reduce = |value: i32| ((value as f32 * scale).ceil() as i32).clamp(1, value.max(1));
+    (reduce(size.0), reduce(size.1))
+}
+
+/// The next size on the way down from `size` to `target`. One bilinear sample covers at most
+/// 2x2 texels, so larger reductions have to go in steps or they skip pixels and shimmer.
+fn next_blur_reduction(size: (i32, i32), target: (i32, i32)) -> (i32, i32) {
+    let next = |size: i32, target: i32| target.max((size + 1) / 2);
+    (next(size.0, target.0), next(size.1, target.1))
+}
+
+/// Maps a region of a `from`-sized texture onto a `to`-sized one covering the same area.
+fn scale_sample_region(
+    region: Rectangle<f64, Buffer>,
+    from: Size<i32, Buffer>,
+    to: Size<i32, Buffer>,
+) -> Rectangle<f64, Buffer> {
+    if from == to {
+        return region;
+    }
+    let x = to.w as f64 / from.w.max(1) as f64;
+    let y = to.h as f64 / from.h.max(1) as f64;
+    Rectangle::new(
+        Point::from((region.loc.x * x, region.loc.y * y)),
+        (region.size.w * x, region.size.h * y).into(),
+    )
+}
+
+/// Plain bilinear copy of all of `texture` at another size.
+fn resample_effect_texture(
     renderer: &mut GlesRenderer,
     texture: GlesTexture,
     size: (i32, i32),
-    radius: i32,
+    cache: Option<&mut EffectPipelineCache>,
+    timing_label: &'static str,
+) -> Result<GlesTexture, ShaderEffectError> {
+    if texture.size() == size.into() {
+        return Ok(texture);
+    }
+    with_gpu_timing_renderer_span(renderer, timing_label, size, |renderer| {
+        let target = effect_pipeline_target(renderer, size, cache)?;
+        let source_region = Rectangle::from_size(texture.size().to_f64());
+        renderer.render_texture_to_texture(&texture, &target, source_region, None, &[])?;
+        Ok(target)
+    })
+}
+
+/// Blurs `texture`, which covers `size` but may already be reduced. A blur with a reduced
+/// `scale` returns its result at that resolution; see [`resample_effect_texture`].
+fn apply_blur_stage(
+    renderer: &mut GlesRenderer,
+    mut texture: GlesTexture,
+    size: (i32, i32),
+    blur: crate::ssd::BackdropBlur,
+    mut cache: Option<&mut EffectPipelineCache>,
+) -> Result<GlesTexture, ShaderEffectError> {
+    if blur.radius <= 0 || blur.passes <= 0 {
+        return Ok(texture);
+    }
+    let reduced_scale = blur.reduced_scale();
+    let scale = reduced_scale.unwrap_or(1.0);
+    let target = reduced_blur_size(size, scale);
+    while reduced_scale.is_some() && texture.size() != target.into() {
+        let current = (texture.size().w, texture.size().h);
+        texture = resample_effect_texture(
+            renderer,
+            texture,
+            next_blur_reduction(current, target),
+            cache.as_deref_mut(),
+            "blur-downscale",
+        )?;
+    }
+    preblur_backdrop_texture(
+        renderer,
+        texture,
+        target,
+        // The offset is in texels, which are larger now: the blur stays as wide.
+        blur.radius as f32 * scale,
+        blur.passes,
+        cache.map(EffectPipelineCache::blur_pyramid),
+    )
+}
+
+fn preblur_backdrop_texture(
+    renderer: &mut GlesRenderer,
+    texture: GlesTexture,
+    size: (i32, i32),
+    offset: f32,
     passes: i32,
     pyramid_cache: Option<&mut Vec<GlesTexture>>,
 ) -> Result<GlesTexture, ShaderEffectError> {
-    if radius <= 0 || passes <= 0 {
-        return Ok(texture);
-    }
-
     let programs = blur_shader_programs(renderer)?;
     let passes = passes.clamp(1, 8) as usize;
-    let offset = radius.max(1) as f32;
     if programs.renderer_context_id != renderer.context_id() {
         return Err(ShaderEffectError::RendererContextMismatch);
     }
@@ -7261,5 +7384,226 @@ mod frame_rect_tests {
         assert_eq!(pixel(22, 20).1, 0, "left of the clip (x < 25)");
         assert_eq!(pixel(50, 20).1, 255, "inside the clip");
         assert_eq!(pixel(10, 20), (0, 0), "outside the frame");
+    }
+}
+
+#[cfg(test)]
+mod reduced_blur_tests {
+    use super::*;
+    use crate::ssd::{BackdropBlur, EffectAlphaMode, EffectInvalidationPolicy};
+    use smithay::backend::renderer::{ExportMem, ImportMem};
+
+    const SIZE: (i32, i32) = (321, 203);
+    const PADDING: i32 = 24;
+
+    fn try_renderer() -> Option<GlesRenderer> {
+        let gbm = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/dri/renderD128")
+            .ok()
+            .and_then(|fd| smithay::backend::allocator::gbm::GbmDevice::new(fd).ok())?;
+        let egl = unsafe { smithay::backend::egl::EGLDisplay::new(gbm).ok()? };
+        let context = smithay::backend::egl::EGLContext::new(&egl).ok()?;
+        unsafe { GlesRenderer::new(context).ok() }
+    }
+
+    fn effect(radius: i32, passes: i32, scale: f32, rest: Vec<EffectStage>) -> CompiledEffect {
+        let mut pipeline = vec![EffectStage::DualKawaseBlur(BackdropBlur {
+            radius,
+            passes,
+            scale,
+        })];
+        pipeline.extend(rest);
+        CompiledEffect {
+            input: EffectInput::Backdrop,
+            capture_padding: PADDING,
+            invalidate: EffectInvalidationPolicy::Always,
+            pipeline,
+            alpha: EffectAlphaMode::Preserve,
+        }
+    }
+
+    /// Hard edges in both directions plus a gradient, different per channel.
+    fn backdrop(renderer: &mut GlesRenderer) -> GlesTexture {
+        let mut pixels = Vec::with_capacity((SIZE.0 * SIZE.1 * 4) as usize);
+        for y in 0..SIZE.1 {
+            for x in 0..SIZE.0 {
+                let red = if x > 140 { 255 } else { 0 };
+                let green = if y > 90 { 255 } else { 0 };
+                pixels.extend([red, green, (x * 255 / SIZE.0) as u8, 255]);
+            }
+        }
+        renderer
+            .import_memory(&pixels, Fourcc::Abgr8888, SIZE.into(), false)
+            .unwrap()
+    }
+
+    fn content() -> Rectangle<f64, Buffer> {
+        Rectangle::new(
+            (PADDING as f64, PADDING as f64).into(),
+            ((SIZE.0 - 2 * PADDING) as f64, (SIZE.1 - 2 * PADDING) as f64).into(),
+        )
+    }
+
+    fn run(
+        renderer: &mut GlesRenderer,
+        effect: &CompiledEffect,
+        texture: GlesTexture,
+        finish_mode: BackdropFinishMode,
+    ) -> GlesTexture {
+        let region = content();
+        apply_effect_pipeline_cached_with_finish_mode(
+            renderer,
+            texture,
+            None,
+            SIZE,
+            Some(region),
+            Some((region.size.w as i32, region.size.h as i32)),
+            effect,
+            EffectFrame::plain(None, 1.0),
+            &mut EffectPipelineCache::default(),
+            finish_mode,
+        )
+        .unwrap()
+    }
+
+    fn read(renderer: &mut GlesRenderer, texture: &GlesTexture) -> Vec<u8> {
+        let mapping = renderer
+            .copy_texture(
+                texture,
+                Rectangle::from_size(texture.size()),
+                Fourcc::Abgr8888,
+            )
+            .unwrap();
+        renderer.map_texture(&mapping).unwrap().to_vec()
+    }
+
+    /// Mean and largest per-channel difference.
+    fn difference(a: &[u8], b: &[u8]) -> (f64, u8) {
+        assert_eq!(a.len(), b.len());
+        let diffs = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
+        let sum: f64 = diffs.clone().map(f64::from).sum();
+        (sum / a.len() as f64, diffs.max().unwrap())
+    }
+
+    #[test]
+    fn reductions_never_skip_texels() {
+        assert_eq!(reduced_blur_size((101, 50), 0.5), (51, 25));
+        assert_eq!(reduced_blur_size((1, 1), 0.1), (1, 1));
+        for scale in [0.1f32, 0.25, 0.3, 0.5, 0.75, 1.0] {
+            let mut size = (3841, 7);
+            let target = reduced_blur_size(size, scale);
+            for _ in 0..8 {
+                let next = next_blur_reduction(size, target);
+                assert!(next.0 * 2 >= size.0 && next.1 * 2 >= size.1, "{scale}");
+                size = next;
+            }
+            assert_eq!(size, target, "{scale}");
+        }
+    }
+
+    /// `scale` is a quality knob: the blur keeps its width for every radius and pass count.
+    #[test]
+    fn a_reduced_blur_looks_like_the_full_one() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let source = backdrop(&mut renderer);
+        let mut blurred = |radius, passes, scale, rest: Vec<EffectStage>| {
+            let texture = run(
+                &mut renderer,
+                &effect(radius, passes, scale, rest),
+                source.clone(),
+                BackdropFinishMode::Materialize,
+            );
+            assert_eq!(texture.size(), content().size.to_i32_round());
+            read(&mut renderer, &texture)
+        };
+        for (radius, passes) in [(4, 2), (8, 2), (4, 3), (3, 1)] {
+            let full = blurred(radius, passes, 1.0, vec![]);
+            for scale in [0.5, 0.75] {
+                let label = format!("radius {radius} passes {passes} scale {scale}");
+                let alone = blurred(radius, passes, scale, vec![]);
+                let (mean, max) = difference(&full, &alone);
+                eprintln!("{label}: mean {mean:.2} max {max}");
+                assert!(mean < 1.5 && max < 24, "{label}: mean {mean} max {max}");
+                // Later stages get the result back at full resolution, in the same place.
+                let staged = blurred(radius, passes, scale, vec![EffectStage::Save("b".into())]);
+                let (mean, max) = difference(&alone, &staged);
+                assert!(mean < 1.0 && max < 6, "{label} staged: {mean} {max}");
+            }
+        }
+    }
+
+    /// The live path captures the backdrop small, and gets a small result covering the same area.
+    #[test]
+    fn a_reduced_capture_matches_a_full_one() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let source = backdrop(&mut renderer);
+        for scale in [0.5, 0.25] {
+            let effect = effect(4, 2, scale, vec![]);
+            assert_eq!(effect.reduced_backdrop_scale(), Some(scale));
+            let target = reduced_blur_size(SIZE, scale);
+            let capture = resample_effect_texture(
+                &mut renderer,
+                source.clone(),
+                next_blur_reduction(SIZE, target),
+                None,
+                "test",
+            )
+            .unwrap();
+            let mut display = |texture, reduced_backdrop| {
+                let texture = run(
+                    &mut renderer,
+                    &effect,
+                    texture,
+                    BackdropFinishMode::DeferToDisplay { reduced_backdrop },
+                );
+                assert_eq!(texture.size(), target.into());
+                read(&mut renderer, &texture)
+            };
+            let full = display(source.clone(), false);
+            let reduced = display(capture, true);
+            let (mean, max) = difference(&full, &reduced);
+            assert!(mean < 0.5 && max < 4, "scale {scale}: {mean} {max}");
+        }
+    }
+
+    /// When the pipeline fails, the unprocessed backdrop is shown: also from a small capture.
+    #[test]
+    fn a_failing_pipeline_falls_back_to_the_reduced_backdrop() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let effect = effect(
+            4,
+            2,
+            0.5,
+            vec![EffectStage::Blend {
+                input: EffectInput::Named("missing".into()),
+                mode: crate::ssd::BlendMode::Normal,
+                alpha: 1.0,
+            }],
+        );
+        let half = reduced_blur_size(SIZE, 0.5);
+        let source = backdrop(&mut renderer);
+        let capture = resample_effect_texture(&mut renderer, source, half, None, "test").unwrap();
+        let expected = read(&mut renderer, &capture);
+        let shown = run(
+            &mut renderer,
+            &effect,
+            capture,
+            BackdropFinishMode::DeferToDisplay {
+                reduced_backdrop: true,
+            },
+        );
+        assert_eq!(shown.size(), half.into());
+        assert_eq!(difference(&expected, &read(&mut renderer, &shown)).1, 0);
     }
 }

@@ -189,11 +189,12 @@ pub enum WireShaderUniformArrayElement {
     Vec(Vec<f32>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireDualKawaseBlurStageFields {
     pub radius: Option<i32>,
     pub passes: Option<i32>,
+    pub scale: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -706,6 +707,7 @@ fn decode_compiled_effect(
                 stages.push(EffectStage::DualKawaseBlur(BackdropBlur {
                     radius: stage.radius.unwrap_or(8).max(0),
                     passes: stage.passes.unwrap_or(2).clamp(0, 8),
+                    scale: BackdropBlur::clamp_scale(stage.scale.unwrap_or(1.0)),
                 }));
             }
             WireEffectStage::Noise(stage) => {
@@ -1880,6 +1882,41 @@ mod tests {
                 fit: crate::ssd::ImageFit::Cover,
             }) if src == "/tmp/icon.svg"
         ));
+    }
+
+    #[test]
+    fn decode_blur_scale() {
+        let decode = |blur: &str, rest: &str| {
+            let wire: WireCompiledEffect = serde_json::from_str(&format!(
+                r#"{{
+                    "kind": "compiled-effect",
+                    "input": {{ "kind": "backdrop-source" }},
+                    "pipeline": [{{ "kind": "dual-kawase-blur"{blur} }}{rest}]
+                }}"#
+            ))
+            .expect("should deserialize");
+            CompiledEffect::try_from(wire).expect("should decode")
+        };
+        let scale = |blur: &str| decode(blur, "").blur_stage().unwrap().scale;
+        assert_eq!(scale(""), 1.0);
+        assert_eq!(scale(r#", "scale": 0.5"#), 0.5);
+        assert_eq!(scale(r#", "scale": 0"#), 0.1);
+        assert_eq!(scale(r#", "scale": 4"#), 1.0);
+
+        // The backdrop is captured small only while nothing else reads it.
+        let half = r#", "scale": 0.5"#;
+        let reduced = |blur: &str, rest: &str| decode(blur, rest).reduced_backdrop_scale();
+        assert_eq!(reduced(half, ""), Some(0.5));
+        assert_eq!(reduced(half, r#", { "kind": "noise" }"#), Some(0.5));
+        assert_eq!(
+            reduced(
+                half,
+                r#", { "kind": "blend", "input": { "kind": "backdrop-source" } }"#
+            ),
+            None
+        );
+        assert_eq!(reduced("", ""), None);
+        assert_eq!(reduced(r#", "scale": 0.5, "passes": 0"#, ""), None);
     }
 
     #[test]

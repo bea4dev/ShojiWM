@@ -344,7 +344,7 @@ COMPOSITOR.effect.window = () => ({
 
 | Stage | Purpose |
 | --- | --- |
-| `dualKawaseBlur({radius, passes})` | Fast, wide blur |
+| `dualKawaseBlur({radius, passes, scale})` | Fast, wide blur |
 | `shaderStage(shader, {uniforms, textures})` | Run a custom GLSL fragment shader |
 | `noise({...})` | Add film-grain style noise |
 | `save(name)` / `blend(input, {...})` | Save/composite intermediate results |
@@ -356,6 +356,17 @@ For `dualKawaseBlur`, `radius` defaults to `8` and controls the sampling offset;
 `passes` defaults to `2` and controls the downsample/upsample depth (clamped to
 `0`–`8`). Neither value automatically changes `capturePadding` or
 `damagePadding`.
+
+`scale` defaults to `1` and sets the resolution the blur is processed at
+(clamped to `0.1`–`1`). `dualKawaseBlur({radius: 4, passes: 2, scale: 0.5})`
+looks nearly the same as without `scale` and takes much less GPU time, which
+helps most for large blurs that move, such as whole-window backdrops on a
+high-refresh-rate monitor. The width of the blur does not depend on `scale`, so
+`radius` and `passes` need no adjustment. Only the blur is affected: the stages
+around it still receive and produce full-resolution textures. The gain is
+largest when the blur is the only stage; a stage after it needs the result
+scaled back up first. Values below `0.5` can make fine detail shimmer while it
+moves.
 
 `shaderStage` takes a shader (a path, or a `loadShader(path)` handle) plus
 `uniforms` (numbers/colors passed to the shader) and `textures` (extra source

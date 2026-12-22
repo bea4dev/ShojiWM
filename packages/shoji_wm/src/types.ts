@@ -775,6 +775,16 @@ export type ShaderUniformMap = Record<string, ShaderUniformValue>;
 export interface BackdropBlurOptions {
   radius?: number;
   passes?: number;
+  /**
+   * Resolution the blur is processed at, relative to its input. Defaults to
+   * `1`; clamped to `0.1`–`1`. `0.5` is much cheaper on the GPU and looks
+   * nearly the same. The width of the blur does not depend on it, and other
+   * pipeline stages still run at full resolution.
+   * ブラーを処理する解像度の入力に対する比率。既定値は `1` で、`0.1`〜`1` に
+   * 制限されます。`0.5` は見た目をほぼ保ったまま GPU 負荷を大きく減らします。
+   * ブラーの幅は変わらず、他のステージは等倍のまま実行されます。
+   */
+  scale?: number;
 }
 
 export interface ShaderModuleHandle {
@@ -868,6 +878,7 @@ export interface DualKawaseBlurStageHandle {
   kind: "dual-kawase-blur";
   radius?: number;
   passes?: number;
+  scale?: number;
 }
 
 export interface SaveStageHandle {

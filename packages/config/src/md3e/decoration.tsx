@@ -93,7 +93,7 @@ const FROSTED = compileEffect({
   capturePadding: 24,
   invalidate: { kind: "on-source-damage-box", damagePadding: 8 },
   alpha: "preserve",
-  pipeline: [dualKawaseBlur({ radius: 4, passes: 2 })],
+  pipeline: [dualKawaseBlur({ radius: 4, passes: 2, scale: 0.5 })],
 });
 
 /** How opaque the title bar is over the blur. */
