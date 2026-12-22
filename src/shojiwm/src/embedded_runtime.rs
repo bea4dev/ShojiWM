@@ -59,6 +59,7 @@ use rustyscript::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::process_run::{ShojiProcessRun, op_shoji_process_run};
 use shojiwm_lib::runtime_input::RuntimeInputDeviceSnapshot;
 use shojiwm_lib::ssd::{
     BackgroundEffectConfig, CompiledEffect, DecorationNode, EffectInput, EffectStage,
@@ -301,6 +302,12 @@ pub struct NativeSchedulerRequest {
     pub gpus: Option<Vec<shojiwm_lib::gpu::GpuSnapshot>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<shojiwm_lib::power::ResumeSnapshot>,
+    /// Picks for `COMPOSITOR.portal.onSourcePick`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_picks: Vec<shojiwm_lib::source_pick::SourcePickRequestSnapshot>,
+    /// Ids of picks the app stopped waiting for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_pick_cancellations: Vec<u64>,
     pub keyboard_focus: Option<shojiwm_lib::keyboard_focus::KeyboardFocusSnapshot>,
 }
 
@@ -2619,6 +2626,37 @@ fn op_shoji_power(
     Ok(())
 }
 
+/// `COMPOSITOR.portal.onSourcePick`'s answer to pick `id`: `kind` is
+/// `"source"` (with `source`, an output name or window id), `"cancelled"` or
+/// `"unhandled"`.
+#[op2(fast)]
+fn op_shoji_source_pick_result(
+    state: &mut OpState,
+    id: f64,
+    #[string] kind: &str,
+    #[string] source: &str,
+) -> Result<(), std::io::Error> {
+    use shojiwm_lib::source_pick::SourcePickAnswer;
+    let answer = match kind {
+        "source" => SourcePickAnswer::Source(source.to_owned()),
+        "cancelled" => SourcePickAnswer::Cancelled,
+        "unhandled" => SourcePickAnswer::Unhandled,
+        other => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("unknown source pick answer `{other}`"),
+            ));
+        }
+    };
+    if let Some(host) = isolate_host(state) {
+        host.send(shojiwm_lib::runtime_api::HostMessage::SourcePickResult {
+            id: id as u64,
+            answer,
+        });
+    }
+    Ok(())
+}
+
 /// `COMPOSITOR.cursor.getPosition`: the compositor publishes the cursor after every
 /// pointer motion, so this reads it without a round trip.
 #[op2]
@@ -2753,12 +2791,15 @@ extension!(
         op_shoji_cursor_override,
         op_shoji_cursor_transform,
         op_shoji_dnd_view,
+        op_shoji_source_pick_result,
+        op_shoji_process_run,
     ],
     objects = [
         ShojiRuntimeBridge,
         RuntimeRequestEnvelope,
         ShojiIpcListener,
         ShojiIpcConnection,
+        ShojiProcessRun,
     ],
     esm_entry_point = "ext:shoji_runtime_bridge/native.js",
     esm = [

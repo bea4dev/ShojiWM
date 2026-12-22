@@ -944,8 +944,20 @@ impl Element for ClippedSurfaceElement {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
+        // The surface's damage is relative to the surface; this element can start
+        // before it when it also covers the client's slot.
         let damage = match &self.inner {
-            ClippedSurfaceInner::Mapped(inner) => inner.damage_since(scale, commit),
+            ClippedSurfaceInner::Mapped(inner) => {
+                let offset = inner.geometry(scale).loc - self.geometry.loc;
+                inner
+                    .damage_since(scale, commit)
+                    .into_iter()
+                    .map(|mut rect| {
+                        rect.loc += offset;
+                        rect
+                    })
+                    .collect::<DamageSet<i32, Physical>>()
+            }
         };
 
         if crate::env_flag!("SHOJI_GAP_DEBUG") {

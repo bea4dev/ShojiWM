@@ -48,6 +48,10 @@ COMPOSITOR.key.bind('fps', 'Super+Shift+F', () => {
 
 - **`fpsCounter: boolean`** — 各出力の左上に小さな FPS／フレーム時間オーバーレイを
   描画します。
+- **`damageBlink: boolean`** — 各出力で再描画した領域を一瞬だけ色付けします
+  （緑の塗りと枠）。不要なダメージを見つけるためのもので、オフの間はコストがかかりません。
+  起動時に `--damage-blink` か `SHOJI_DAMAGE_BLINK=1` を指定した場合も有効になり、
+  そのときはこのプロパティではオフにできません。
 
 ## イベントバス
 

@@ -366,6 +366,9 @@ pub struct RuntimeEventConfigUpdate {
     /// Drag and drop events (`InputRequest::Dnd`).
     #[serde(default)]
     pub dnd: bool,
+    /// Screen-sharing source picks (`RuntimeEvent::SourcePick`).
+    #[serde(default)]
+    pub source_pick: bool,
 }
 
 #[derive(Debug, Clone, Default)]

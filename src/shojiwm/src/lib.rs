@@ -20,6 +20,7 @@ use shojiwm_lib::{
 };
 
 pub use evaluator::EmbeddedDecorationEvaluator;
+mod process_run;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TypeScriptLauncher;
@@ -234,6 +235,10 @@ impl ConfigRuntime for TypeScriptRuntime {
             RuntimeEvent::GestureSwipe(event) => self.evaluator.gesture_swipe_async(event, now),
             // The TypeScript API has no pinch hook.
             RuntimeEvent::GesturePinch(_) => {}
+            RuntimeEvent::SourcePick(request) => self.evaluator.push_source_pick(request),
+            RuntimeEvent::SourcePickCancelled { id } => {
+                self.evaluator.push_source_pick_cancelled(id);
+            }
         }
     }
 

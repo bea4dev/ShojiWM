@@ -193,17 +193,6 @@ impl PointerGrab<ShojiWM> for MoveSurfaceGrab {
                 data.pending_decoration_damage.push(new_root);
             }
 
-            for output in data.space.outputs() {
-                if let Some(output_geo) = data.space.output_geometry(output) {
-                    data.pending_decoration_damage.push(LogicalRect::new(
-                        output_geo.loc.x,
-                        output_geo.loc.y,
-                        output_geo.size.w,
-                        output_geo.size.h,
-                    ));
-                }
-            }
-
             data.space
                 .map_element(self.window.clone(), new_location, true);
             data.update_xwayland_refresh_override_for_window(&self.window, "window-move");

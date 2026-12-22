@@ -49,6 +49,10 @@ COMPOSITOR.key.bind('fps', 'Super+Shift+F', () => {
 
 - **`fpsCounter: boolean`** — draws a small FPS / frame-time overlay in the
   top-left of every output.
+- **`damageBlink: boolean`** — briefly tints the regions each output repainted
+  (green fill with a border), for finding damage that should not be there. It
+  costs nothing while off. `--damage-blink` or `SHOJI_DAMAGE_BLINK=1` at startup
+  also turns it on, and this property can't turn that off.
 
 ## The event bus
 

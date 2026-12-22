@@ -17,6 +17,8 @@ import {
   op_shoji_cursor_override,
   op_shoji_cursor_transform,
   op_shoji_dnd_view,
+  op_shoji_source_pick_result,
+  op_shoji_process_run,
 } from "ext:core/ops";
 
 globalThis.ShojiRuntimeBridge = ShojiRuntimeBridge;
@@ -35,6 +37,8 @@ globalThis.__SHOJI_CURSOR_POSITION__ = op_shoji_cursor_position;
 globalThis.__SHOJI_CURSOR_OVERRIDE__ = op_shoji_cursor_override;
 globalThis.__SHOJI_CURSOR_TRANSFORM__ = op_shoji_cursor_transform;
 globalThis.__SHOJI_DND_VIEW__ = op_shoji_dnd_view;
+globalThis.__SHOJI_SOURCE_PICK_RESULT__ = op_shoji_source_pick_result;
+globalThis.__SHOJI_PROCESS_RUN__ = op_shoji_process_run;
 
 const environment = new Map(Object.entries(op_shoji_environment()));
 const env = {

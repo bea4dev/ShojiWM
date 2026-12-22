@@ -229,6 +229,7 @@ import {
 import { INPUT_CONTROLLER, installInputDeviceChangeEmitter } from "./input";
 import { OUTPUT_CONTROLLER, installOutputChangeEmitter } from "./output";
 import { POWER_CONTROLLER } from "./power";
+import { PORTAL_CONTROLLER } from "./portal";
 import { GPU_CONTROLLER } from "./gpu";
 import { WORKSPACE_CONTROLLER } from "./workspace";
 import { DEBUG_CONTROLLER, takePendingDebugConfig } from "./debug";
@@ -442,6 +443,12 @@ export {
 } from "./events";
 export { createReactiveWindow } from "./reactive-window";
 export { POWER_CONTROLLER, emitPowerState, emitResume } from "./power";
+export {
+  PORTAL_CONTROLLER,
+  emitSourcePick,
+  emitSourcePickCancelled,
+  type RawSourcePickRequest,
+} from "./portal";
 export { GPU_CONTROLLER, emitGpuState, resolveRenderGpu } from "./gpu";
 export { createReactiveLayer } from "./reactive-layer";
 export {
@@ -1217,6 +1224,7 @@ function createCompositorDefinition(): CompositorDefinition {
     rendering: {},
     output: OUTPUT_CONTROLLER,
     power: POWER_CONTROLLER,
+    portal: PORTAL_CONTROLLER,
     gpu: GPU_CONTROLLER,
     workspace: WORKSPACE_CONTROLLER,
     env: ENV_CONTROLLER,

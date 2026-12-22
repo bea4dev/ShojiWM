@@ -2595,6 +2595,9 @@ fn schedule_powered_off_frame_callbacks(
         let sequence = surface.frame_callback_sequence;
         let output = surface.output.clone();
         let now = Duration::from(state.clock.now());
+        // A dark output never repaints; its windows' FIFO barriers clear with these
+        // throttled frame callbacks, so their clients keep going as slowly.
+        state.signal_post_repaint_barriers(&output);
         state.send_primary_frame_callbacks_for_output(&output, now, Some(sequence));
         let _ = state.display_handle.flush_clients();
         TimeoutAction::ToDuration(POWERED_OFF_FRAME_CALLBACK_INTERVAL)
@@ -5723,14 +5726,6 @@ fn render_surface(
                 output_geo.size.h,
             ));
         }
-        if should_capture_blink && !blink_visible.is_empty() {
-            extra_damage.push(crate::ssd::LogicalRect::new(
-                output_geo.loc.x,
-                output_geo.loc.y,
-                output_geo.size.w,
-                output_geo.size.h,
-            ));
-        }
         let windows_top_to_bottom_for_output: Vec<_> = state
             .windows_for_output_top_to_bottom(&output)
             .into_iter()
@@ -6135,29 +6130,6 @@ fn render_surface(
         let fullscreen_overlay_visible = fullscreen_window.is_some()
             && (built.covers_fullscreen || crate::backend::overlay::has_output(&output.name()));
 
-        let should_profile_damage = should_capture_blink;
-        let damage_profile_started_at = Instant::now();
-        let computed_damage = if should_profile_damage {
-            timescope::scope!("tty damage profile");
-            match surface
-                .blink_damage_tracker
-                .damage_output(1, &scene_elements)
-            {
-                Ok((damage, _)) => damage.cloned(),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-        let damage_profile_elapsed_ms = damage_profile_started_at.elapsed().as_secs_f64() * 1000.0;
-        timing.damage_profile_elapsed_ms = damage_profile_elapsed_ms;
-
-        let captured_blink_damage = if should_capture_blink {
-            computed_damage
-        } else {
-            None
-        };
-
         let mut content_elements: Vec<TtyRenderElements> = Vec::new();
         // Synthetic DamageOnly elements force the OutputDamageTracker to repaint
         // regions (decorations, manual invalidation). During the fullscreen fast
@@ -6178,6 +6150,23 @@ fn render_surface(
         }
         overlay_below_layers += content_elements.len();
         content_elements.extend(scene_elements);
+        // What this frame repaints: the elements the frame is drawn from, before the
+        // overlays above them (the blink itself among them) are added.
+        let damage_profile_started_at = Instant::now();
+        let captured_blink_damage = if should_capture_blink {
+            timescope::scope!("tty damage profile");
+            match surface
+                .blink_damage_tracker
+                .damage_output(1, &content_elements)
+            {
+                Ok((damage, _)) => damage.cloned(),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        timing.damage_profile_elapsed_ms =
+            damage_profile_started_at.elapsed().as_secs_f64() * 1000.0;
         let live_locker = session_lock_surface_for_output
             .as_ref()
             .is_some_and(crate::backend::lock_scene::locker_ready);
@@ -14073,7 +14062,7 @@ pub(crate) fn forget_output(state: &mut ShojiWM, output: &Output) {
     state.runtime_animation_outputs.remove(&output_name);
     state.damage_blink_visible.remove(&output_name);
     state.damage_blink_pending.remove(&output_name);
-    state.damage_blink_capture_suppression.remove(&output_name);
+    state.damage_blink_catching_up.remove(&output_name);
     state.pending_decoration_damage.clear();
     announce_output_icc_profiles(state);
     state.apply_runtime_display_configuration();
@@ -14925,6 +14914,10 @@ fn schedule_estimated_vblank_callback(
                         "tty frame liveness: estimated vblank sending primary-only callbacks",
                     );
                 }
+                // A latching deadline passed with nothing to repaint: the FIFO barriers
+                // of what the output shows clear all the same, else a client whose
+                // frame brought no damage waits for them until something else repaints.
+                state.signal_post_repaint_barriers(&output);
                 state.send_primary_frame_callbacks_for_output(
                     &output,
                     callback_time,

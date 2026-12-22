@@ -10,4 +10,6 @@ pub struct RuntimeDebugConfigUpdate {
     pub fps_counter: bool,
     #[serde(default)]
     pub profile: bool,
+    #[serde(default)]
+    pub damage_blink: bool,
 }

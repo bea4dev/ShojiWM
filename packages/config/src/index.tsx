@@ -381,6 +381,12 @@ COMPOSITOR.process.once("shell", {
   command: `exec ${SHELL}`,
   runPolicy: "once-per-session",
 });
+// Screen sharing: which screen or window to share is asked in shoji-bar-4's
+// dialog (`shoji-bar-4 pick-source`). Without the shell running, the portal
+// asks with its own window.
+COMPOSITOR.portal.onSourcePick((request, context) =>
+  COMPOSITOR.portal.runPicker(`${SHELL} pick-source`, request, context),
+);
 // cliphist clipboard history watchers. Text and image need separate watchers;
 // run as services so they are restarted if they ever exit.
 COMPOSITOR.process.service("cliphist-text", {
@@ -523,6 +529,12 @@ let profileEnabled = false;
 COMPOSITOR.key.bind("profile", "Super+Shift+T", () => {
   profileEnabled = !profileEnabled;
   COMPOSITOR.debug.enableProfile(profileEnabled);
+});
+
+let damageBlink = false;
+COMPOSITOR.key.bind("damage-blink", "Super+Shift+D", () => {
+  damageBlink = !damageBlink;
+  COMPOSITOR.debug.damageBlink = damageBlink;
 });
 
 COMPOSITOR.output.configure((context) => {

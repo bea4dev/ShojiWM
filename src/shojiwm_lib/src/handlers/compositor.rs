@@ -805,7 +805,13 @@ impl CompositorHandler for ShojiWM {
                                 rect,
                             }),
                     );
-                if let Some(decoration) = self.window_decorations.get(&window) {
+                // The surface elements carry the commit's own damage; repainting the
+                // whole frame here would redraw the window, and any blur under or over
+                // it, for every frame the client draws. Composition targets still
+                // take the whole frame.
+                if self.window_drawn_by_composition(&window)
+                    && let Some(decoration) = self.window_decorations.get(&window)
+                {
                     self.pending_decoration_damage
                         .push(decoration.layout.root.rect);
                 }
@@ -823,6 +829,19 @@ impl CompositorHandler for ShojiWM {
                     app_id = ?snapshot.app_id,
                     "frame liveness: idle window commit ignored for redraw",
                 );
+            }
+            // No repaint clears the FIFO barrier this commit set on a window drawn on no
+            // output; left set, the client's next frame waits for it for good.
+            let holds_fifo_barrier = with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<smithay::wayland::fifo::FifoBarrierCachedState>()
+                    .current()
+                    .barrier
+                    .is_some()
+            });
+            if holds_fifo_barrier && !self.window_drawn_on_any_output(&window) {
+                self.schedule_hidden_window_barriers();
             }
         }
 
@@ -938,6 +957,8 @@ impl CompositorHandler for ShojiWM {
                 state.loop_handle.insert_idle(|state| {
                     let loop_handle = state.loop_handle.clone();
                     crate::backend::tty::arm_commit_timing_timers(state, &loop_handle);
+                    // The output timers above only see windows they draw.
+                    state.schedule_hidden_window_barriers();
                 });
             }
         });

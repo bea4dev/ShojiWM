@@ -357,6 +357,9 @@ import {
   type ResumeEvent,
   emitPowerState,
   emitResume,
+  type RawSourcePickRequest,
+  emitSourcePick,
+  emitSourcePickCancelled,
   type GpuInfo,
   emitGpuState,
   resolveRenderGpu,
@@ -576,6 +579,10 @@ interface SchedulerTickRequest {
   powerState?: PowerState;
   gpus?: GpuInfo[];
   resume?: ResumeEvent;
+  /** Picks for `COMPOSITOR.portal.onSourcePick`. */
+  sourcePicks?: RawSourcePickRequest[];
+  /** Picks the app stopped waiting for. */
+  sourcePickCancellations?: number[];
   keyboardFocus?: { windowId: string | null };
 }
 
@@ -2017,6 +2024,12 @@ async function main(configPath: string, embeddedBridge: EmbeddedRuntimeBridge) {
             }
             if (request.resume) {
               emitResume(request.resume);
+            }
+            for (const pick of request.sourcePicks ?? []) {
+              emitSourcePick(pick);
+            }
+            for (const id of request.sourcePickCancellations ?? []) {
+              emitSourcePickCancelled(id);
             }
             if (request.keyboardFocus) {
               const focus: KeyboardFocusChangeEvent =

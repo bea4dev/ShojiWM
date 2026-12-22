@@ -667,6 +667,13 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
         profile.set(!profile.get());
         COMPOSITOR.debug.enable_profile(profile.get());
     });
+    let damage_blink = Rc::new(std::cell::Cell::new(false));
+    COMPOSITOR
+        .key
+        .bind("damage-blink", "Super+Shift+D", move || {
+            damage_blink.set(!damage_blink.get());
+            COMPOSITOR.debug.set_damage_blink(damage_blink.get());
+        });
 }
 
 fn setup_outputs_and_input() {

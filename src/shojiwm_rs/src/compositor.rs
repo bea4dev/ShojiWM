@@ -94,6 +94,7 @@ pub struct Compositor {
     pub session: SessionController,
     pub power: crate::power::PowerController,
     pub gpu: crate::gpu::GpuController,
+    pub portal: crate::portal::PortalController,
 }
 
 /// The one compositor. Use it like the TypeScript global.
@@ -116,6 +117,7 @@ pub const COMPOSITOR: Compositor = Compositor {
     session: SessionController,
     power: crate::power::PowerController,
     gpu: crate::gpu::GpuController,
+    portal: crate::portal::PortalController,
 };
 
 /// Passed to [`Compositor::on_enable`] listeners.
@@ -1545,6 +1547,15 @@ impl DebugController {
     pub fn enable_profile(&self, enabled: bool) {
         with_registry(|registry| {
             registry.debug.profile = enabled;
+            registry.pending.debug = true;
+        });
+    }
+
+    /// Tint the regions each output repaints, for spotting needless damage. Off,
+    /// it costs nothing.
+    pub fn set_damage_blink(&self, enabled: bool) {
+        with_registry(|registry| {
+            registry.debug.damage_blink = enabled;
             registry.pending.debug = true;
         });
     }
