@@ -11,10 +11,10 @@
  * looks with and without focus, and for a moment after a window takes focus
  * its border grows thicker.
  *
- * What is behind a window is blurred under it, so a translucent client (kitty
- * with `background_opacity`) and the title bar show it frosted. One sheet
- * behind the whole window: blurring only the visible strips would cost more
- * captures, and an opaque client simply hides it.
+ * What is behind a terminal (`BLURRED_APPS`) is blurred under it, so one with
+ * `background_opacity` shows it frosted. Other windows go without: the blur
+ * is computed behind an opaque client too, where nobody sees it, and at a high
+ * refresh rate that is a large part of the GPU's time.
  */
 import {
   AppIcon,
@@ -93,18 +93,24 @@ const FROSTED = compileEffect({
   capturePadding: 24,
   invalidate: { kind: "on-source-damage-box", damagePadding: 8 },
   alpha: "preserve",
-  pipeline: [dualKawaseBlur({ radius: 4, passes: 2, scale: 0.5 })],
+  pipeline: [dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 })],
 });
+
+/**
+ * App ids of the windows that get the blur. Add any other app whose windows
+ * are translucent; without it, what is behind them shows through sharp.
+ */
+const BLURRED_APPS: readonly string[] = ["kitty", "ghostty", "com.mitchellh.ghostty"];
 
 /** How opaque the title bar is over the blur. */
 const TITLE_BAR_ALPHA = 1.0;
 
 /**
- * The window's content over the blurred backdrop; without one (inside the
- * switcher's textures) there is nothing behind to blur.
+ * The window's content, over the blurred backdrop for `BLURRED_APPS`. Inside
+ * the switcher's textures there is nothing behind to blur.
  */
 function frosted(options: FrameOptions, children: CompositionRenderable[]): CompositionRenderable {
-  if (options.backdropless) {
+  if (options.backdropless || !BLURRED_APPS.includes(options.window.appId() ?? "")) {
     return (
       <Box direction="column" style={{ flexGrow: 1 }}>
         {children}

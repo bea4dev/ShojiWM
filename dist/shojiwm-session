@@ -1,0 +1,27 @@
+#!/bin/sh
+# Start ShojiWM as a session.
+#
+# ShojiWM is installed with CAP_SYS_NICE so that its GPU work goes ahead of its clients'.
+# A program started with a privilege loses the variables below, which the applications in
+# the session may need. They are passed on under another name, and ShojiWM puts them back
+# for the programs it starts.
+
+shoji_wm=/usr/bin/shoji_wm
+
+for name in \
+    GCONV_PATH GETCONF_DIR GLIBC_TUNABLES HOSTALIASES \
+    LD_AUDIT LD_BIND_NOT LD_BIND_NOW LD_DEBUG LD_DEBUG_OUTPUT LD_DYNAMIC_WEAK \
+    LD_LIBRARY_PATH LD_ORIGIN_PATH LD_PRELOAD LD_PROFILE LD_SHOW_AUXV \
+    LOCALDOMAIN LOCPATH \
+    MALLOC_ARENA_MAX MALLOC_ARENA_TEST MALLOC_CHECK_ MALLOC_MMAP_MAX_ \
+    MALLOC_MMAP_THRESHOLD_ MALLOC_PERTURB_ MALLOC_TOP_PAD_ MALLOC_TRACE \
+    MALLOC_TRIM_THRESHOLD_ \
+    NIS_PATH NLSPATH RESOLV_HOST_CONF RES_OPTIONS TMPDIR TZDIR
+do
+    eval "value=\${$name-}"
+    if [ -n "$value" ]; then
+        export "SHOJI_RESTORE_ENV_$name=$value"
+    fi
+done
+
+exec "$shoji_wm" --tty "$@"

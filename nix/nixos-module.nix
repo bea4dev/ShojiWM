@@ -29,6 +29,20 @@ let
       }
     else
       cfg.package;
+
+  # The capability has to come from a wrapper: files in the store cannot carry one.
+  # It has a name of its own, so that `shoji_wm` in a terminal stays the plain program.
+  niceWrapper = "shoji_wm-nice";
+  niceSession = pkgs.runCommand "shojiwm-nice-session" { passthru.providedSessions = [ "shojiwm" ]; } ''
+    install -Dm755 ${../dist/shojiwm-session} "$out/bin/shojiwm-session"
+    substituteInPlace "$out/bin/shojiwm-session" \
+      --replace-fail "shoji_wm=/usr/bin/shoji_wm" "shoji_wm=${config.security.wrapperDir}/${niceWrapper}"
+    patchShebangs "$out/bin"
+    install -Dm644 ${shojiPackage}/share/wayland-sessions/shojiwm.desktop \
+      "$out/share/wayland-sessions/shojiwm.desktop"
+    substituteInPlace "$out/share/wayland-sessions/shojiwm.desktop" \
+      --replace-fail "${shojiPackage}/bin/shoji_wm --tty" "$out/bin/shojiwm-session"
+  '';
 in
 {
   options.programs.shojiwm = {
@@ -43,6 +57,16 @@ in
         that it can load the system graphics driver. Setting this to the flake's
         `packages.''${system}.default` uses the nixpkgs pinned by ShojiWM instead; that package
         falls back to its own mesa when the system driver cannot be loaded.
+      '';
+    };
+
+    capSysNice = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether to start the ShojiWM session with the CAP_SYS_NICE capability, which lets
+        its GPU work go ahead of its clients'. Without it a busy client can make ShojiWM
+        drop frames. Programs started from ShojiWM do not get the capability.
       '';
     };
 
@@ -135,7 +159,9 @@ in
     ];
 
     environment.systemPackages =
-      [
+      # The session's own desktop entry comes first, since both packages have one.
+      lib.optional cfg.capSysNice (lib.hiPrio niceSession)
+      ++ [
         shojiPackage
       ]
       ++ lib.optional (defaultXwayland != null) defaultXwayland
@@ -143,7 +169,18 @@ in
         cfg.xwaylandSatellite.package
       ++ lib.optional (cfg.portal.enable && cfg.portal.gtkFallback && gtkPortal != null) gtkPortal;
 
-    services.displayManager.sessionPackages = [ shojiPackage ];
+    services.displayManager.sessionPackages = [
+      (if cfg.capSysNice then niceSession else shojiPackage)
+    ];
+
+    security.wrappers = lib.mkIf cfg.capSysNice {
+      ${niceWrapper} = {
+        owner = "root";
+        group = "root";
+        capabilities = "cap_sys_nice+ep";
+        source = "${shojiPackage}/bin/shoji_wm";
+      };
+    };
 
     hardware.graphics.enable = true;
 

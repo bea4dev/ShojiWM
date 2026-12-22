@@ -94,6 +94,8 @@ directories. It performs the following:
   Node.js is not required at runtime.
 - Installs the compositor to `/usr/bin/shoji_wm` and the runtime to
   `/usr/lib/shojiwm`.
+- Gives the compositor the **`CAP_SYS_NICE`** capability, see
+  [GPU priority](#gpu-priority).
 - Creates a **default user config** at `~/.config/shojiwm` (an existing config is
   left untouched).
 - Registers a **Wayland session entry**, so **ShojiWM appears in your login
@@ -113,6 +115,20 @@ is never in the picture. Colour picking (`PickColor`) is not implemented.
 
 xdg-desktop-portal (checked with 1.22) only offers screenshots when an Access
 portal is available too; the gtk default above provides it.
+
+### GPU priority
+
+ShojiWM asks the GPU driver to run its work ahead of its clients', so that a busy
+application does not make it drop frames. Linux only allows that with the
+`CAP_SYS_NICE` capability (always on Intel; it depends on the driver elsewhere).
+`install.sh` sets it on `/usr/bin/shoji_wm`, and the NixOS module starts the session
+through a wrapper that has it (`programs.shojiwm.capSysNice`, on by default).
+
+Programs started from ShojiWM do not get the capability. It does belong to the
+installed program, though, so any local user who can run that can use it to raise
+scheduling priorities. To do without it, run `sudo setcap -r /usr/bin/shoji_wm`
+(the next install sets it again), or set `programs.shojiwm.capSysNice = false`.
+ShojiWM then works as before. The log says at startup whether it had the capability.
 
 ### Install options
 
@@ -290,7 +306,7 @@ Where your flake inputs include the package, for example:
 ## Running
 
 - **From your login manager:** choose **ShojiWM** as the session and log in.
-- **From a TTY:** run `shoji_wm --tty`.
+- **From a TTY:** run `shojiwm-session`, or `shoji_wm --tty` where it is not installed.
 - **Development (nested window):** run `cargo run --release -p shoji_wm -- --dev`
   from the source tree — handy for iterating without leaving your current session.
 

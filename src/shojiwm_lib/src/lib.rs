@@ -38,6 +38,7 @@ pub mod foreign_toplevel;
 pub mod frame_pacing;
 pub mod gamma_control;
 pub mod gpu;
+mod gpu_priority;
 pub mod grabs;
 pub mod handlers;
 pub mod headless_output;
@@ -94,6 +95,10 @@ static GLOBAL: MiMalloc = MiMalloc;
 /// Every binary accepts the same common options (see
 /// [`runtime_api::cli`]) plus whatever its launcher declares.
 pub fn run(launcher: impl RuntimeLauncher + 'static) -> ExitCode {
+    // Both before any thread starts.
+    gpu_priority::init();
+    gpu_priority::restore_saved_environment();
+
     let args = CommonArgs::from_env(launcher.extra_args());
     if args.help {
         let binary = std::env::args()

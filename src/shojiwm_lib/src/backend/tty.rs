@@ -2738,7 +2738,23 @@ pub fn device_added(
 
     let egl = unsafe { EGLDisplay::new(gbm.clone()) }
         .map_err(|error| driver_load_error(path, "initialize EGL", &error))?;
-    let ctx = EGLContext::new_with_priority(&egl, ContextPriority::High)?;
+    // The driver does not report a refused priority, so the log says what decides it.
+    let sys_nice = crate::gpu_priority::is_permitted();
+    let ctx = crate::gpu_priority::with_privilege(|| {
+        EGLContext::new_with_priority(&egl, ContextPriority::High)
+    })?;
+    if sys_nice {
+        info!(
+            ?node,
+            "asked for a high-priority GPU context with CAP_SYS_NICE"
+        );
+    } else {
+        info!(
+            ?node,
+            "asked for a high-priority GPU context without CAP_SYS_NICE; the kernel may refuse \
+             it, and busy clients can then delay frames"
+        );
+    }
     let mut renderer = unsafe { GlesRenderer::new(ctx)? };
     // Only the GPU clients render with (the first one opened, which hosts the dmabuf global)
     // binds the display. Binding it on another GPU advertises that GPU's `wl_drm`: on a hybrid

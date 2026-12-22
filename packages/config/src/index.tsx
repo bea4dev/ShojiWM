@@ -640,7 +640,7 @@ const BACKGROUND_BLUR = compileEffect({
   capturePadding: 24,
   invalidate: { kind: "on-source-damage-box", damagePadding: 8 },
   alpha: "preserve",
-  pipeline: [dualKawaseBlur({ radius: 4, passes: 2 }), backdropFade()],
+  pipeline: [dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }), backdropFade()],
 });
 COMPOSITOR.effect.background_effect = computed(() =>
   WINDOW_SWITCHER.blurSuspended() ? null : BACKGROUND_BLUR,
@@ -655,7 +655,7 @@ const LAYER_BLUR_MASK = compileLayerEffect({
   // finish/display passes instead of being forced opaque.
   alpha: "preserve",
   pipeline: [
-    dualKawaseBlur({ radius: 4, passes: 2 }),
+    dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }),
     shaderStage(loadShader("./src/effect/layer-blur-mask.frag"), {
       textures: {
         layer_mask: layerSource(),
@@ -689,7 +689,7 @@ const POPUP_BLUR = compilePopupEffect({
   // finish/display passes instead of being forced opaque.
   alpha: "preserve",
   pipeline: [
-    dualKawaseBlur({ radius: 4, passes: 2 }),
+    dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }),
     shaderStage(loadShader("./src/effect/layer-blur-mask.frag"), {
       textures: {
         layer_mask: popupSource(),

@@ -97,6 +97,14 @@ cp "$REPO_ROOT/tools/decoration-runtime.ts" "$RUNTIME_STAGE/tools/"
 echo ">> installing compositor files (sudo)"
 sudo rm -rf /usr/lib/shojiwm
 sudo install -Dm755 "$SHOJI_BIN" /usr/bin/shoji_wm
+sudo install -Dm755 "$REPO_ROOT/dist/shojiwm-session" /usr/bin/shojiwm-session
+# Lets ShojiWM's GPU work go ahead of its clients'. Installing replaces the file and drops
+# the capability, so it is set every time. Only permitted (=p), which still starts where the
+# capability is unavailable; ShojiWM raises it when it needs it.
+if ! sudo setcap cap_sys_nice=p /usr/bin/shoji_wm; then
+    echo "warning: could not give shoji_wm CAP_SYS_NICE (is libcap installed?)." >&2
+    echo "         ShojiWM works without it, but busy apps can make it drop frames." >&2
+fi
 sudo mkdir -p /usr/lib/shojiwm
 sudo cp -a "$RUNTIME_STAGE/." /usr/lib/shojiwm/
 sudo install -Dm644 "$REPO_ROOT/dist/shojiwm.desktop" \
@@ -181,4 +189,4 @@ fi
 echo ""
 echo "done."
 echo "Development run: cargo run --profile release-fast -p shoji_wm -- --dev"
-echo "Installed run: select ShojiWM in your display manager, or run: shoji_wm --tty"
+echo "Installed run: select ShojiWM in your display manager, or run: shojiwm-session"

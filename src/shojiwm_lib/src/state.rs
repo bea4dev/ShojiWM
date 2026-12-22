@@ -1798,7 +1798,13 @@ impl ShojiWM {
         // Notify clients that we have a keyboard, for the sake of the example we assume that keyboard is always present.
         // You may want to track keyboard hot-plug in real compositor.
         // Delay 200 ms, rate 25 Hz, as `keyboard_repeat_info` starts out.
-        seat.add_keyboard(Default::default(), 200, 25).unwrap();
+        seat.add_keyboard_with_context_flags(
+            Default::default(),
+            200,
+            25,
+            crate::gpu_priority::xkb_context_flags(),
+        )
+        .unwrap();
 
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in

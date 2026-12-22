@@ -30,6 +30,7 @@ fi
 echo ">> removing ShojiWM files (sudo)"
 sudo rm -rf \
     /usr/bin/shoji_wm \
+    /usr/bin/shojiwm-session \
     /usr/lib/shojiwm \
     /usr/share/shojiwm \
     /usr/share/wayland-sessions/shojiwm.desktop

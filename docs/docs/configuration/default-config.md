@@ -230,9 +230,11 @@ See [Input devices](./input.md) to change these.
 - A **background blur** is provided for clients that request it via the
   `ext-background-effect-v1` protocol (e.g. translucent apps that ask the
   compositor to blur behind them).
-- Every window gets a blurred backdrop, which shows through translucent
-  clients (kitty's `background_opacity`, ...). The title bar is opaque
-  (`TITLE_BAR_ALPHA` below 1 lets it show there too).
+- **Terminals** (kitty and Ghostty) get a blurred backdrop, which shows through
+  with `background_opacity` and the like. Add other translucent apps to
+  `BLURRED_APPS` in `src/md3e/decoration.tsx`; each blurred window costs GPU
+  time, even when it is opaque. The title bar is opaque (`TITLE_BAR_ALPHA`
+  below 1 lets the blur show there too).
 - **Layer surfaces** (bars, docks) and **layer popups** (menus) are blurred
   behind, unless a surface opts out with the `no_blur` namespace (and
   shoji-bar-4's wallpaper).
