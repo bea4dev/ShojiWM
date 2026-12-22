@@ -3,7 +3,7 @@
   stdenvNoCC,
   callPackage,
   rustPlatform,
-  makeWrapper,
+  makeBinaryWrapper,
   clang,
   llvmPackages,
   libclang ? llvmPackages.libclang,
@@ -133,7 +133,9 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     clang
-    makeWrapper
+    # Compiled wrappers: the NixOS module starts bin/shoji_wm with a capability, and
+    # security.wrappers refuses scripts, which environment variables can hijack.
+    makeBinaryWrapper
     pkg-config
   ];
 
