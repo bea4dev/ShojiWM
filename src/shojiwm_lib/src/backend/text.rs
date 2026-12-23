@@ -28,8 +28,6 @@ use smithay::{
             gles::{GlesError, GlesRenderer},
         },
     },
-    desktop::{Space, Window},
-    output::Output,
     utils::{Logical, Point, Rectangle, Scale as OutputScale, Size},
 };
 
@@ -528,71 +526,6 @@ pub fn ordered_text_elements_for_part(
     alpha: f32,
 ) -> Result<Vec<(usize, DecorationTextureElements)>, GlesError> {
     text_buffers_for(decoration, part)
-        .filter_map(|label| {
-            memory_text_element(
-                renderer,
-                label,
-                decoration.layout.root.rect,
-                decoration.root_subpixel_offset,
-                output_geo,
-                scale,
-                alpha,
-            )
-            .transpose()
-            .map(|result| result.map(|element| (label.order, element)))
-        })
-        .collect()
-}
-
-pub fn text_elements_for_window(
-    renderer: &mut GlesRenderer,
-    space: &Space<Window>,
-    decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
-    window: &Window,
-    alpha: f32,
-) -> Result<Vec<DecorationTextureElements>, GlesError> {
-    let Some(output_geo) = space.output_geometry(output) else {
-        return Ok(Vec::new());
-    };
-    let scale = OutputScale::from(output.current_scale().fractional_scale());
-    let Some(decoration) = decorations.get(window) else {
-        return Ok(Vec::new());
-    };
-
-    text_buffers_for(decoration, DecorationPart::Window)
-        .filter_map(|label| {
-            memory_text_element(
-                renderer,
-                label,
-                decoration.layout.root.rect,
-                decoration.root_subpixel_offset,
-                output_geo,
-                scale,
-                alpha,
-            )
-            .transpose()
-        })
-        .collect()
-}
-
-pub fn ordered_text_elements_for_window(
-    renderer: &mut GlesRenderer,
-    space: &Space<Window>,
-    decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
-    window: &Window,
-    alpha: f32,
-) -> Result<Vec<(usize, DecorationTextureElements)>, GlesError> {
-    let Some(output_geo) = space.output_geometry(output) else {
-        return Ok(Vec::new());
-    };
-    let scale = OutputScale::from(output.current_scale().fractional_scale());
-    let Some(decoration) = decorations.get(window) else {
-        return Ok(Vec::new());
-    };
-
-    text_buffers_for(decoration, DecorationPart::Window)
         .filter_map(|label| {
             memory_text_element(
                 renderer,

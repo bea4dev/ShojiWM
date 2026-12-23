@@ -20,12 +20,15 @@ import {
   HybridWindowManager,
   WINDOW_STATE_MINIMIZED,
   WINDOW_STATE_RECT,
+  WINDOW_STATE_WORKSPACE_OFFSET_Y,
 } from "../packages/config/src/window-manager";
 
 // ---- A compositor that only has a clock, an input grab and windows.
 
 const OUTPUT = "eDP-1";
 const [WIDTH, HEIGHT] = [1920, 1080];
+/** How far the overview zooms out. */
+const ZOOM = 0.2;
 
 type Poll = { run: (handle: PollHandle) => void; cancelled: boolean };
 let polls: Poll[] = [];
@@ -95,7 +98,9 @@ const swipe = (phase: string, fingers: number, totalY = 0, velocityY = 0) => ({
 let nextId = 0;
 const focused = new Set<string>();
 
-function setup() {
+const DESKTOP: [workspace: number, x: number][] = [[1, 100], [1, 1000], [2, 100], [2, 1000], [3, 900]];
+
+function setup(placed = DESKTOP) {
   polls = [];
   updateOutputState({});
   updateOutputState({
@@ -138,7 +143,7 @@ function setup() {
     window.state[WINDOW_STATE_RECT].set({ x, y: 200, width: 600, height: 500 });
     return window;
   };
-  const windows = [open(1, 100), open(1, 1000), open(2, 100), open(2, 1000), open(3, 900)];
+  const windows = placed.map(([index, x]) => open(index, x));
   wm.switchWorkspaceTo(OUTPUT, 1, { instant: true });
   frames(1000);
   focused.clear();
@@ -168,7 +173,9 @@ function draw(overview: ReturnType<typeof setup>["overview"]) {
   };
   const views = (key: string) =>
     plan.nodes.filter(
-      (node) => node.kind === "texture-view" && plan.textures[node.texture as number].key === key,
+      (node) => node.kind === "texture-view" &&
+        // Whichever halving of it is drawn.
+        plan.textures[node.texture as number].key.replace(/\/\d+$/, "") === key,
     );
   const middle = ({ rect }: Node) => {
     assert.ok(rect);
@@ -197,6 +204,12 @@ const drawn = (overview: Parameters<typeof draw>[0]) => {
 
 const near = (a: number | undefined, b: number, by = 1) =>
   assert.ok(a !== undefined && Math.abs(a - b) <= by, `${a} is not within ${by} of ${b}`);
+
+const pinch = (position: { x: number; y: number }, phase: string, scale: number) =>
+  send({
+    kind: "pinch",
+    event: { phase, scale, fingers: 2, rotation: 0, deltaX: 0, deltaY: 0, position, timestamp: now },
+  });
 
 function openOverview() {
   const desktop = setup();
@@ -257,12 +270,14 @@ test("neighbours get their textures one frame at a time, then everything rests",
     count = next;
   }
   const { window, plan } = drawn(overview);
-  // Workspace 2 is half in view, workspace 3 is not.
-  assert.ok(window(windows[2]));
-  assert.equal(window(windows[4]), undefined);
-  near(window(windows[0])?.x, 960 + (400 - 960) / 2);
+  for (const shown of windows) {
+    assert.ok(window(shown));
+  }
+  near(window(windows[0])?.x, 960 + (400 - 960) * ZOOM);
   const scales = plan.textures.map((texture) => texture.scale ?? 1);
-  assert.ok(scales.includes(0.5) && scales.includes(1));
+  // What is on screen first keeps its resolution, by way of 1/2 and 1/4; the rest starts at 1/2.
+  assert.ok([1, 0.5, 0.25].every((scale) => scales.includes(scale)));
+  assert.ok(!scales.includes(0.125));
   assert.equal(polls.length, 0, "no polls while nothing moves");
 });
 
@@ -276,6 +291,11 @@ test("minimized windows are not shown", () => {
 
 test("arrows pick within a workspace and across; the view follows", () => {
   const { overview, windows, active } = openOverview();
+  // Close enough that not everything is in view.
+  for (const [phase, scale] of [["begin", 1], ["update", 0.5 / ZOOM], ["end", 0.5 / ZOOM]] as const) {
+    pinch({ x: 960, y: 540 }, phase, scale);
+  }
+  frames(500);
   const start = drawn(overview);
   const picked = windows.slice(0, 2).findIndex((w) => {
     return Math.abs((start.window(w)?.x ?? 0) - (start.frame()?.x ?? 0)) < 1;
@@ -387,28 +407,91 @@ test("two fingers move the view, which glides on and comes back from the end", (
   near(row()[0], start, 1.5);
 });
 
+test("while the view only moves, everything goes by the same whole pixels", () => {
+  const { overview, windows } = openOverview();
+  const places = () => {
+    const { wallpapers, window, frame } = drawn(overview);
+    const all = [...wallpapers.map(({ rect }) => rect), ...windows.map(window), frame()];
+    return all.map((at) => {
+      assert.ok(at);
+      return at;
+    });
+  };
+  const before = places();
+  let moved = 0;
+  for (let i = 0; i < 40; i += 1) {
+    send({ kind: "scroll", source: "finger", deltaX: 0, deltaY: i < 20 ? 0.37 : 0, position: { x: 960, y: 540 } });
+    frames(8);
+    const steps = places().map((at, index) => at.y - before[index].y);
+    near(steps[0], Math.round(steps[0]), 1e-6);
+    for (const step of steps) {
+      near(step, steps[0], 1e-6);
+    }
+    moved = Math.min(moved, steps[0]);
+  }
+  assert.ok(moved < -20);
+});
+
+test("the wallpaper is behind it, darkened and over the whole screen", () => {
+  const { plan } = drawn(openOverview().overview);
+  const [back] = plan.nodes;
+  assert.equal(plan.textures[back.texture as number].key, "overview-backdrop");
+  assert.equal(back.rect, undefined);
+});
+
+test("going to a tiled window scrolls only when it is not whole in view", () => {
+  // Four tiles of 600 px: three fit.
+  const { wm, overview, windows } = setup([[1, 100], [1, 300], [1, 500], [1, 700]]);
+  const [workspace] = wm.workspacesOn(OUTPUT);
+  workspace.setTiled(true);
+  frames(1000);
+  const left = (window: WaylandWindow) => Number(window.state[WINDOW_STATE_RECT]().x);
+  const goTo = (window: WaylandWindow) => {
+    overview.toggle(OUTPUT);
+    frames(1500);
+    const at = drawn(overview).window(window);
+    assert.ok(at);
+    for (const state of ["pressed", "released"]) {
+      send({ kind: "pointerButton", button: 272, buttonName: "left", state, position: at });
+    }
+    frames(1500);
+    assert.equal(draw(overview), null);
+    assert.ok(focused.has(window.id));
+  };
+  const whole = (window: WaylandWindow) => left(window) >= 0 && left(window) + 600 <= WIDTH;
+  const before = windows.map(left);
+  const shown = windows.filter(whole);
+  assert.equal(shown.length, 3);
+  for (const window of shown) {
+    goTo(window);
+    assert.deepEqual(windows.map(left), before);
+  }
+  const hidden = windows.find((window) => !whole(window)) as WaylandWindow;
+  goTo(hidden);
+  assert.ok(whole(hidden));
+});
+
 test("a pinch zooms about the cursor and all the way in enters", () => {
   const { overview, active } = openOverview();
-  const at = { x: 960, y: 900 };
-  const pinch = (phase: string, scale: number) =>
-    send({ kind: "pinch", event: { phase, scale, fingers: 2, rotation: 0, deltaX: 0, deltaY: 0, position: at, timestamp: now } });
+  // On the second workspace.
+  const at = { x: 960, y: 540 + 1166 * ZOOM };
   const under = () => {
     const { rect } = drawn(overview).wallpapers[1];
     assert.ok(rect);
     return { share: (at.y - rect.y) / rect.height, width: rect.width };
   };
   const before = under();
-  pinch("begin", 1);
-  pinch("update", 0.8);
+  pinch(at, "begin", 1);
+  pinch(at, "update", 0.8);
   const out = under();
   near(out.share, before.share, 0.002);
   near(out.width, before.width * 0.8);
-  pinch("end", 0.8);
+  pinch(at, "end", 0.8);
   frames(1200);
   assert.ok(draw(overview), "out is not leaving");
-  pinch("begin", 1);
-  pinch("update", 2.4);
-  pinch("end", 2.4);
+  pinch(at, "begin", 1);
+  pinch(at, "update", 4.5);
+  pinch(at, "end", 4.5);
   frames(1500);
   assert.equal(draw(overview), null);
   assert.equal(active(), 2);
@@ -419,7 +502,7 @@ test("four fingers carry it open and closed; too short a way goes back", () => {
   assert.equal(overview.onGestureSwipe(swipe("begin", 4) as never), false);
   assert.equal(overview.onGestureSwipe(swipe("update", 4, -20) as never), true);
   assert.equal(overview.onGestureSwipe(swipe("update", 4, -130) as never), true);
-  near(drawn(overview).wallpapers[0].rect?.width, WIDTH * 0.75);
+  near(drawn(overview).wallpapers[0].rect?.width, WIDTH * (1 + ZOOM) / 2);
   assert.equal(overview.onGestureSwipe(swipe("end", 4, -60) as never), true);
   frames(1500);
   assert.ok(draw(overview), "half way is far enough");
@@ -427,7 +510,7 @@ test("four fingers carry it open and closed; too short a way goes back", () => {
   send({ kind: "swipe", event: swipe("update", 4, 60) });
   send({ kind: "swipe", event: swipe("end", 4, 60) });
   frames(1500);
-  near(drawn(overview).wallpapers[0].rect?.width, WIDTH * 0.5);
+  near(drawn(overview).wallpapers[0].rect?.width, WIDTH * ZOOM);
   send({ kind: "swipe", event: swipe("begin", 4) });
   send({ kind: "swipe", event: swipe("update", 4, 60, 900) });
   send({ kind: "swipe", event: swipe("end", 4, 60, 900) });
@@ -440,13 +523,33 @@ test("four fingers carry it open and closed; too short a way goes back", () => {
   assert.equal(overview.onGestureSwipe(swipe("update", 4, 200) as never), false);
 });
 
+test("the rest of a workspace swipe does not move what is behind it", () => {
+  const { wm, overview, windows, active } = setup();
+  const feed = (event: ReturnType<typeof swipe>) => {
+    if (!overview.onGestureSwipe(event as never)) {
+      wm.onGestureSwipe(event as never);
+    }
+  };
+  const offsets = () => windows.map((window) => window.state[WINDOW_STATE_WORKSPACE_OFFSET_Y]());
+  feed(swipe("begin", 3));
+  feed(swipe("update", 3, -200));
+  feed(swipe("update", 3, -300));
+  assert.ok(offsets().some((offset) => offset !== 0));
+  overview.toggle(OUTPUT);
+  assert.ok(offsets().every((offset) => offset === 0));
+  feed(swipe("update", 3, -400));
+  feed(swipe("end", 3, -400, -2000));
+  assert.ok(offsets().every((offset) => offset === 0));
+  assert.equal(active(), 1);
+});
+
 test("it can be opened again on its way out", () => {
   const { overview } = openOverview();
   press("Escape");
   frames(80);
   overview.toggle(OUTPUT);
   frames(1500);
-  near(drawn(overview).wallpapers[0].rect?.width, WIDTH * 0.5);
+  near(drawn(overview).wallpapers[0].rect?.width, WIDTH * ZOOM);
   assert.notEqual(grab, 0);
 });
 

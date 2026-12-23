@@ -27,7 +27,6 @@ use smithay::{
             element::{
                 Element, Id, Kind, RenderElement, RenderElementPresentationState,
                 RenderElementState, RenderElementStates, solid::SolidColorRenderElement,
-                texture::TextureRenderElement,
             },
             gles::{GlesError, GlesRenderer, GlesTexture},
             utils::{CommitCounter, DamageBag},
@@ -36,7 +35,10 @@ use smithay::{
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
-use super::paint::{PaintElementState, StablePaintElement};
+use super::{
+    exact_texture::{ExactTextureElement, TexturePlacement},
+    paint::{PaintElementState, StablePaintElement},
+};
 use crate::ssd::{
     Color,
     paint::{PaintItem, PaintProgram, ShadowPx},
@@ -54,7 +56,7 @@ pub const IDENTITY: Mat4 = [
 ];
 
 /// The most textures one plan may declare; plans are small, this only bounds abuse.
-const MAX_TEXTURES: usize = 64;
+const MAX_TEXTURES: usize = 256;
 const MAX_NODES: usize = 4096;
 /// Texture edge limit in physical pixels.
 const MAX_TEXTURE_EDGE: i32 = 16384;
@@ -680,13 +682,15 @@ pub struct Composited {
     color: [f32; 4],
     /// In physical pixels of the composition it was drawn in.
     geometry: Rectangle<i32, Physical>,
+    /// The part of `texture` under `geometry`.
+    src: Rectangle<f64, Buffer>,
     alpha: f32,
     /// Changes whenever what it shows, or where, does.
     pub signature: u64,
 }
 
 pub enum CompositedElement {
-    Texture(TextureRenderElement<GlesTexture>),
+    Texture(ExactTextureElement),
     Solid(SolidColorRenderElement),
     Paint(StablePaintElement),
 }
@@ -698,7 +702,6 @@ impl Composited {
         &self,
         renderer: &GlesRenderer,
         origin: Point<i32, Physical>,
-        scale: Scale<f64>,
     ) -> CompositedElement {
         if let Some(paint) = &self.paint {
             return CompositedElement::Paint(paint.detached((-origin.x, -origin.y).into()));
@@ -710,8 +713,10 @@ impl Composited {
                 &Id::new(),
                 texture,
                 &Arc::new(Mutex::new(DamageBag::new(1))),
-                geometry,
-                scale,
+                TexturePlacement {
+                    geometry,
+                    src: self.src,
+                },
                 self.alpha,
             )),
             None => CompositedElement::Solid(SolidColorRenderElement::new(
@@ -816,17 +821,30 @@ impl SceneContext {
     /// renderer clips): a texture view drawn larger than the output, e.g. a
     /// zoom.
     fn physical_rect_unclamped(&self, rect: Option<&RectF>) -> Rectangle<i32, Physical> {
+        let exact = self.physical_rect_exact(rect);
+        let left = exact.loc.x.round() as i32;
+        let top = exact.loc.y.round() as i32;
+        let right = (exact.loc.x + exact.size.w).round() as i32;
+        let bottom = (exact.loc.y + exact.size.h).round() as i32;
+        Rectangle::new(
+            (left, top).into(),
+            ((right - left).max(0), (bottom - top).max(0)).into(),
+        )
+    }
+
+    /// [`Self::physical_rect_unclamped`] before rounding.
+    fn physical_rect_exact(&self, rect: Option<&RectF>) -> Rectangle<f64, Physical> {
         let (size_w, size_h) = (self.output_geo.size.w as f64, self.output_geo.size.h as f64);
         let (x, y) = rect.map_or((0.0, 0.0), |rect| (rect.x, rect.y));
         let width = rect.and_then(|rect| rect.width).unwrap_or(size_w - x);
         let height = rect.and_then(|rect| rect.height).unwrap_or(size_h - y);
-        let left = (x * self.scale.x).round() as i32;
-        let top = (y * self.scale.y).round() as i32;
-        let right = ((x + width) * self.scale.x).round() as i32;
-        let bottom = ((y + height) * self.scale.y).round() as i32;
         Rectangle::new(
-            (left, top).into(),
-            ((right - left).max(0), (bottom - top).max(0)).into(),
+            (x * self.scale.x, y * self.scale.y).into(),
+            (
+                (width * self.scale.x).max(0.0),
+                (height * self.scale.y).max(0.0),
+            )
+                .into(),
         )
     }
 
@@ -899,7 +917,7 @@ pub trait CompositionScene {
     fn enter_scope(&mut self, _scope: &str) {}
     fn leave_scope(&mut self, _scope: &str) {}
 
-    fn texture(&self, element: TextureRenderElement<GlesTexture>) -> Self::Element;
+    fn texture(&self, element: ExactTextureElement) -> Self::Element;
     fn solid(&self, element: SolidColorRenderElement) -> Self::Element;
     fn paint(&self, element: StablePaintElement) -> Self::Element;
 }
@@ -1306,20 +1324,24 @@ impl<'p> Builder<'p> {
                 self.render_texture(scene, targets, ctx, *texture)?;
                 let plan = self.plan;
                 let spec = &plan.textures[*texture];
-                // The whole texture is stretched over the rect, which may
-                // reach past the output.
-                let geometry = ctx.physical_rect_unclamped(rect.as_ref());
                 let Some(target) = targets.textures.get(&spec.key) else {
                     return Ok(Vec::new());
                 };
-                if geometry.is_empty() {
+                // The whole texture is stretched over the rect, which may
+                // reach past the output.
+                let Some(placement) = TexturePlacement::new(
+                    ctx.physical_rect_exact(rect.as_ref()),
+                    target.texture.size(),
+                ) else {
                     return Ok(Vec::new());
-                }
-                let element = target.element(scene.renderer(), geometry, ctx.scale, *opacity);
+                };
+                let TexturePlacement { geometry, src } = placement;
+                let element = target.element(scene.renderer(), placement, *opacity);
                 (
                     &spec.key,
                     target.generation,
                     rect_key(geometry),
+                    [src.loc.x, src.loc.y, src.size.w, src.size.h].map(f64::to_bits),
                     opacity.to_bits(),
                 )
                     .hash(&mut hasher);
@@ -1328,6 +1350,7 @@ impl<'p> Builder<'p> {
                     paint: None,
                     color: [0.0; 4],
                     geometry,
+                    src,
                     alpha: *opacity,
                     signature: hasher.finish(),
                 };
@@ -1369,6 +1392,7 @@ impl<'p> Builder<'p> {
                         texture: None,
                         color: [0.0; 4],
                         geometry: element.geometry(ctx.scale),
+                        src: Rectangle::default(),
                         alpha: 1.0,
                         signature: hasher.finish(),
                         paint: Some(element.clone()),
@@ -1410,6 +1434,7 @@ impl<'p> Builder<'p> {
                     paint: None,
                     color: *color,
                     geometry,
+                    src: Rectangle::default(),
                     alpha: 1.0,
                     signature: hasher.finish(),
                 };
@@ -1449,7 +1474,7 @@ impl<'p> Builder<'p> {
                     target.render(scene.renderer(), spec, &inputs, geometry.size)?;
                 }
                 let (Some(element), Some(texture)) = (
-                    target.element(scene.renderer(), geometry, ctx.scale),
+                    target.element(scene.renderer(), geometry),
                     target.texture().cloned(),
                 ) else {
                     return Ok(Vec::new());
@@ -1480,6 +1505,7 @@ impl<'p> Builder<'p> {
                 );
                 (&key, target.signature(), rect_key(geometry)).hash(&mut hasher);
                 let composited = Composited {
+                    src: Rectangle::from_size(texture.size().to_f64()),
                     texture: Some(texture),
                     paint: None,
                     color: [0.0; 4],
@@ -1713,51 +1739,36 @@ impl TextureTarget {
     fn element(
         &self,
         renderer: &GlesRenderer,
-        geometry: Rectangle<i32, Physical>,
-        scale: Scale<f64>,
+        placement: TexturePlacement,
         alpha: f32,
-    ) -> TextureRenderElement<GlesTexture> {
+    ) -> ExactTextureElement {
         texture_element(
             renderer,
             &self.id,
             &self.texture,
             &self.damage,
-            geometry,
-            scale,
+            placement,
             alpha,
         )
     }
 }
 
-/// A texture element that stretches `texture` over `geometry`.
+/// An element that draws `texture` as `placement` says.
 pub(crate) fn texture_element(
     renderer: &GlesRenderer,
     id: &Id,
     texture: &GlesTexture,
     damage: &Arc<Mutex<DamageBag<i32, Buffer>>>,
-    geometry: Rectangle<i32, Physical>,
-    scale: Scale<f64>,
+    placement: TexturePlacement,
     alpha: f32,
-) -> TextureRenderElement<GlesTexture> {
-    let size = texture.size();
-    let logical: Size<i32, Logical> = (
-        (geometry.size.w as f64 / scale.x).round().max(1.0) as i32,
-        (geometry.size.h as f64 / scale.y).round().max(1.0) as i32,
-    )
-        .into();
-    TextureRenderElement::from_texture_with_damage(
+) -> ExactTextureElement {
+    ExactTextureElement::new(
+        renderer,
         id.clone(),
-        renderer.context_id(),
-        Point::<f64, Physical>::from((geometry.loc.x as f64, geometry.loc.y as f64)),
         texture.clone(),
-        1,
-        Transform::Normal,
-        Some(alpha),
-        Some(Rectangle::from_size((size.w as f64, size.h as f64).into())),
-        Some(logical),
-        None,
         damage.lock().unwrap().snapshot(),
-        Kind::Unspecified,
+        placement,
+        alpha,
     )
 }
 
@@ -1954,7 +1965,7 @@ mod tests {
             self.fullscreen
         }
 
-        fn texture(&self, _: TextureRenderElement<GlesTexture>) -> Self::Element {
+        fn texture(&self, _: ExactTextureElement) -> Self::Element {
             unreachable!()
         }
 

@@ -2202,6 +2202,7 @@ impl ShojiWM {
                 "managed animation: cancel"
             );
         }
+        let had_channels = self.managed_window_animations.contains_key(window_id);
         let mut cancelled_transform_channel = false;
         if let Some(channel) = channel {
             if let Some(channels) = self.managed_window_animations.get_mut(window_id) {
@@ -2222,6 +2223,14 @@ impl ShojiWM {
         self.set_managed_window_animation_active(window_id, active);
         if !active {
             self.reset_managed_window_animation_state_to_static(window_id);
+            if had_channels {
+                // The window goes there now, as it does when an animation starts;
+                // otherwise it and its client stay where the last frame had them.
+                self.apply_managed_window_rects(
+                    &std::collections::HashSet::from([window_id.to_owned()]),
+                    true,
+                );
+            }
         } else if cancelled_transform_channel {
             self.reset_closing_transform_to_static(window_id);
         }
@@ -2362,6 +2371,9 @@ impl ShojiWM {
                 .managed_window_animations
                 .get(&window_id)
                 .is_some_and(|channels| !channels.is_empty());
+            if rests_hidden(&base_managed_window, animation_still_active) {
+                next_managed_window = base_managed_window.clone();
+            }
 
             // Rect animations for closing snapshots do not have a live
             // `WindowDecorationState` entry anymore, so the live-window branch
@@ -5862,6 +5874,15 @@ fn snap_rect_animation_to_physical_grid(
         width: right - left,
         height: bottom - top,
     }
+}
+
+/// Whether a window whose animations are over goes back to its static state at
+/// once. The last sample of one that hides it (a workspace sliding out) is
+/// where it left the screen; nobody sees it there, but a render texture that
+/// picks the window by id would draw it that far off. A window on screen keeps
+/// the sample until the config's own state arrives.
+fn rests_hidden(base: &ManagedWindowState, animating: bool) -> bool {
+    !animating && base.managed && (base.idle || !base.visible)
 }
 
 /// Fractional edge remainders that `managed_rect_snapshot_to_logical_rect`
@@ -9371,6 +9392,26 @@ mod tests {
             shader_value(&shader_buffers[0].shader),
             Some(crate::ssd::ShaderUniformValue::Float(0.5))
         );
+    }
+
+    #[test]
+    fn a_hidden_window_does_not_rest_where_its_animation_took_it() {
+        let shown = ManagedWindowState {
+            managed: true,
+            ..Default::default()
+        };
+        let idle = ManagedWindowState {
+            idle: true,
+            ..shown.clone()
+        };
+        let invisible = ManagedWindowState {
+            visible: false,
+            ..shown.clone()
+        };
+        assert!(rests_hidden(&idle, false));
+        assert!(rests_hidden(&invisible, false));
+        assert!(!rests_hidden(&idle, true), "still sliding out");
+        assert!(!rests_hidden(&shown, false));
     }
 
     #[test]

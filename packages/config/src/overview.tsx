@@ -69,11 +69,13 @@ import { rgbaNow } from "./md3e/theme";
 // ---- Look. Lengths are logical pixels.
 
 /** How far the view zooms out. */
-const OVERVIEW_ZOOM = 0.5;
+const OVERVIEW_ZOOM = 0.2;
 /** The furthest a pinch zooms out. */
-const MIN_ZOOM = 0.2;
+const MIN_ZOOM = 0.08;
 /** Letting go of a pinch closer than this enters the workspace. */
-const ENTER_ZOOM = 0.8;
+const ENTER_ZOOM = 0.65;
+/** Behind the workspaces: the wallpaper, darkened by this much (0 to 1). */
+const BACKDROP_DIM = 0.6;
 /** Between two workspaces, as a share of the screen's height. */
 const ROW_GAP = 0.08;
 /** Room around each window's texture for its shadow. */
@@ -121,7 +123,7 @@ const KEY_REPEAT = { delay: 380, interval: 110 };
 
 /** A window this far outside the view (in screens) gives its texture back. */
 const KEEP = 0.5;
-/** Most window textures at a time (a composition may use 64). */
+/** Most windows with textures at a time (up to three each; a composition may use 256). */
 const MAX_WINDOWS = 60;
 
 interface Rect {
@@ -171,6 +173,8 @@ interface Card {
   shiftY: SpringValue;
   /** Its texture has the output's full resolution. */
   full: boolean;
+  /** How many times that is halved to be drawn small. */
+  halvings: number;
 }
 
 type Gesture =
@@ -184,6 +188,10 @@ interface Session {
   rows: Row[];
   home: Workspace;
   cards: Map<string, Card>;
+  /** Like a card's. */
+  wallpaperHalvings: number;
+  /** The darkened wallpaper has its texture. */
+  backdrop: boolean;
   camera: { x: SpringValue; y: SpringValue; zoom: SpringValue };
   /** Which axes glide on after a flick. */
   coasting: { x: boolean; y: boolean };
@@ -664,12 +672,15 @@ export function createOverview(options: OverviewOptions): Overview {
       shiftX: new SpringValue(0, LEAVE, 0.05),
       shiftY: new SpringValue(0, LEAVE, 0.05),
       full: false,
+      halvings: 0,
     };
   }
 
   /**
-   * Gives windows textures as they come into view, one per frame and the
-   * nearest first, takes them back from those far outside, and steps the rest.
+   * Gives windows textures as they come into view and steps them. Whatever
+   * needs a new texture waits for its turn, one per frame: the darkened
+   * wallpaper, the windows (the nearest first), then what is only about how
+   * sharp or how smooth something looks.
    */
   function stepCards(session: Session, size: Size, dt: number): boolean {
     const view = viewNow(session);
@@ -683,6 +694,7 @@ export function createOverview(options: OverviewOptions): Overview {
     let moving = false;
     let waiting: { window: WaylandWindow; away: number } | null = null;
     let coarse: { card: Card; away: number } | null = null;
+    let large: Card | null = null;
     for (const row of session.rows) {
       for (const window of shownWindows(row)) {
         const rect = worldRect(session, { row, window }, size);
@@ -707,9 +719,19 @@ export function createOverview(options: OverviewOptions): Overview {
         if (!card.full && ahead.zoom > 0.6 && outside(ahead, rect) < 0 && away < (coarse?.away ?? Infinity)) {
           coarse = { card, away };
         }
+        const halvings = halvingsAt(view.zoom, card.full ? 1 : 0.5);
+        if (card.halvings < halvings) {
+          large ??= card;
+        } else {
+          card.halvings = halvings;
+        }
       }
     }
-    if (waiting && session.cards.size < MAX_WINDOWS) {
+    const wallpaperHalvings = halvingsAt(view.zoom, 1);
+    if (!session.backdrop) {
+      session.backdrop = true;
+      moving = true;
+    } else if (waiting && session.cards.size < MAX_WINDOWS) {
       const card = newCard(0);
       card.appear.to(1);
       session.cards.set(waiting.window.id, card);
@@ -718,7 +740,14 @@ export function createOverview(options: OverviewOptions): Overview {
       // The view goes in close: the half resolution would show.
       coarse.card.full = true;
       moving = true;
+    } else if (session.wallpaperHalvings < wallpaperHalvings) {
+      session.wallpaperHalvings += 1;
+      moving = true;
+    } else if (large) {
+      large.halvings += 1;
+      moving = true;
     }
+    session.wallpaperHalvings = Math.min(session.wallpaperHalvings, wallpaperHalvings);
     return moving;
   }
 
@@ -741,6 +770,8 @@ export function createOverview(options: OverviewOptions): Overview {
     if (!home) {
       return;
     }
+    // Windows on their way between workspaces would be drawn on their way.
+    wm.settleWorkspaces(outputName);
     const rows = workspaces.map((workspace, index): Row => ({
       workspace,
       y: Math.round(index * size.height * (1 + ROW_GAP)),
@@ -754,6 +785,8 @@ export function createOverview(options: OverviewOptions): Overview {
       rows,
       home,
       cards: new Map(),
+      wallpaperHalvings: 0,
+      backdrop: false,
       camera: {
         x: new SpringValue(start.x, SPATIAL_DEFAULT, 0.05),
         y: new SpringValue(start.y, SPATIAL_DEFAULT, 0.05),
@@ -862,7 +895,7 @@ export function createOverview(options: OverviewOptions): Overview {
       session.selected = target;
       const before = new Map(shownWindows(row).map((window) => [window.id, rectOf(window)]));
       if (window) {
-        wm.activateWindowById(window.id, { instant: true });
+        wm.activateWindowById(window.id, { instant: true, pan: "ifNeeded" });
       } else {
         wm.switchWorkspaceTo(session.output, row.workspace.index, { instant: true });
       }
@@ -1221,7 +1254,8 @@ export function createOverview(options: OverviewOptions): Overview {
       return false;
     }
     if (!opening) {
-      return false;
+      // The rest of a swipe that began on the desktop: nothing moves behind the overview.
+      return current.peek() !== null;
     }
     if (!opening.decided && Math.hypot(event.totalX, event.totalY) >= FOLLOW_START_PX) {
       opening.decided = true;
@@ -1244,6 +1278,24 @@ export function createOverview(options: OverviewOptions): Overview {
 
   // ---- Drawing.
 
+  /**
+   * The view as drawn. While it only moves, everything goes by the same whole
+   * number of pixels, so nothing shimmers or shakes against its neighbours.
+   */
+  function steadyView(session: Session, size: Size, scale: number): View {
+    const view = viewNow(session);
+    const { zoom } = session.camera;
+    const zooming = zoom.value !== zoom.target || (session.gesture && session.gesture.kind !== "pan");
+    if (zooming) {
+      return view;
+    }
+    const snap = (at: number, extent: number) => {
+      const start = extent / 2 - at * view.zoom;
+      return (extent / 2 - Math.round(start * scale) / scale) / view.zoom;
+    };
+    return { x: snap(view.x, size.width), y: snap(view.y, size.height), zoom: view.zoom };
+  }
+
   function compose(output: OutputInfo): CompositionRenderable | null {
     const session = current();
     if (!session || session.output !== output.name) {
@@ -1251,10 +1303,23 @@ export function createOverview(options: OverviewOptions): Overview {
     }
     revision();
     const size = outputLogicalSize(output);
-    const view = viewNow(session);
-    const wallpaper = renderTexture({
+    const view = steadyView(session, size, output.scale);
+    const wallpaper = halved(session.wallpaperHalvings, {
       key: "overview-wallpaper",
+      ...size,
+      scale: output.scale,
       content: <Layers layers={["background", "bottom"]} />,
+    });
+    const backdrop = renderTexture({
+      key: "overview-backdrop",
+      // Dark and behind everything: half the resolution looks the same.
+      scale: output.scale / 2,
+      content: (
+        <>
+          <Layers layers={["background"]} />
+          <Solid color={[0, 0, 0, BACKDROP_DIM]} />
+        </>
+      ),
     });
     const onScreen = (rect: Rect) =>
       rect.x < size.width && rect.y < size.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
@@ -1304,7 +1369,7 @@ export function createOverview(options: OverviewOptions): Overview {
         if (appear === 0) {
           continue;
         }
-        const texture = renderTexture({
+        const texture = halved(card.halvings, {
           key: `overview-${window.id}`,
           width: rect.width + MARGIN * 2,
           height: rect.height + MARGIN * 2,
@@ -1334,7 +1399,7 @@ export function createOverview(options: OverviewOptions): Overview {
     );
     return (
       <>
-        <Solid color={rgbaNow("surfaceContainerLowest")} />
+        {session.backdrop ? <TextureView texture={backdrop} /> : null}
         {shadows}
         {nodes}
         {frameAlpha > 0 ? (
@@ -1368,6 +1433,32 @@ export function createOverview(options: OverviewOptions): Overview {
     blurSuspended,
     backdropStrength,
   };
+}
+
+/**
+ * How many times a texture is halved before it is drawn: one of `share` the
+ * output's resolution, on a view at `zoom`. Shrinking to less than half in one
+ * go skips pixels, and thin lines flicker as the view moves.
+ */
+function halvingsAt(zoom: number, share: number): number {
+  return Math.max(0, Math.floor(Math.log2(share / zoom) + 1e-6));
+}
+
+/** A texture at `1 / 2 ** times` of its resolution, by way of the ones between. */
+function halved(
+  times: number,
+  options: Parameters<typeof renderTexture>[0] & { scale: number },
+): ReturnType<typeof renderTexture> {
+  let texture = renderTexture(options);
+  for (let level = 1; level <= times; level += 1) {
+    texture = renderTexture({
+      ...options,
+      key: `${options.key}/${level}`,
+      scale: options.scale / 2 ** level,
+      content: <TextureView texture={texture} />,
+    });
+  }
+  return texture;
 }
 
 function outset(rect: Rect, by: number): Rect {

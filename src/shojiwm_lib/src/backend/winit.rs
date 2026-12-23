@@ -1664,6 +1664,7 @@ smithay::render_elements! {
     RelocatedText=RelocateRenderElement<crate::backend::text::DecorationTextureElements>,
     TransformedText=RelocateRenderElement<RescaleRenderElement<RelocateRenderElement<crate::backend::text::DecorationTextureElements>>>,
     Snapshot=TextureRenderElement<GlesTexture>,
+    Composited=crate::backend::exact_texture::ExactTextureElement,
     TransformedSnapshot=RelocateRenderElement<RescaleRenderElement<TextureRenderElement<GlesTexture>>>,
     Damage=crate::backend::damage::DamageOnlyElement,
     Blink=SolidColorRenderElement,
@@ -2978,9 +2979,9 @@ fn backdrop_items_capture_scene(
             }
             BackdropItem::Composited(composited) => {
                 scene.push(
-                    match composited.capture_element(renderer, capture_origin_physical, scale) {
+                    match composited.capture_element(renderer, capture_origin_physical) {
                         CompositedElement::Texture(element) => {
-                            WinitRenderElements::Snapshot(element)
+                            WinitRenderElements::Composited(element)
                         }
                         CompositedElement::Solid(element) => WinitRenderElements::Blink(element),
                         CompositedElement::Paint(element) => WinitRenderElements::Decoration(
@@ -5330,8 +5331,11 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
         self.swap_scope(scope, false);
     }
 
-    fn texture(&self, element: TextureRenderElement<GlesTexture>) -> WinitRenderElements {
-        WinitRenderElements::Snapshot(element)
+    fn texture(
+        &self,
+        element: crate::backend::exact_texture::ExactTextureElement,
+    ) -> WinitRenderElements {
+        WinitRenderElements::Composited(element)
     }
 
     fn solid(&self, element: SolidColorRenderElement) -> WinitRenderElements {
@@ -5691,10 +5695,10 @@ fn winit_window_stack_elements(
 
                 for (order, element) in decoration::ordered_icon_elements_for_window(
                     renderer,
-                    &state.space,
                     &state.window_decorations,
-                    output,
                     window,
+                    output_geo,
+                    scale,
                     if use_full_window_snapshot {
                         1.0
                     } else {
@@ -5714,10 +5718,10 @@ fn winit_window_stack_elements(
 
                 for (order, element) in decoration::ordered_text_elements_for_window(
                     renderer,
-                    &state.space,
                     &state.window_decorations,
-                    output,
                     window,
+                    output_geo,
+                    scale,
                     if use_full_window_snapshot {
                         1.0
                     } else {

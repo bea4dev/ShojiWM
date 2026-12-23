@@ -2,8 +2,7 @@ use std::collections::HashMap;
 
 use smithay::{
     backend::renderer::gles::{GlesError, GlesRenderer},
-    desktop::{Space, Window},
-    output::Output,
+    desktop::Window,
     utils::{Logical, Point, Rectangle, Scale},
 };
 
@@ -234,51 +233,22 @@ pub fn framebuffer_backdrop_element_for_window_rect(
     backdrop_shader_effect_element(renderer, decoration, &cached, output_geo, scale, alpha)
 }
 
-pub fn text_elements_for_window(
-    renderer: &mut GlesRenderer,
-    space: &Space<Window>,
-    decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
-    window: &Window,
-    alpha: f32,
-) -> Result<Vec<crate::backend::text::DecorationTextureElements>, GlesError> {
-    text::text_elements_for_window(renderer, space, decorations, output, window, alpha)
-}
-
-pub fn icon_elements_for_window(
-    renderer: &mut GlesRenderer,
-    space: &Space<Window>,
-    decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
-    window: &Window,
-    alpha: f32,
-) -> Result<Vec<crate::backend::text::DecorationTextureElements>, GlesError> {
-    crate::backend::icon::icon_elements_for_window(
-        renderer,
-        space,
-        decorations,
-        output,
-        window,
-        alpha,
-    )
-}
-
+/// `output_geo` and `scale` are those of the composition being built, which for
+/// a render texture are not the output's.
 pub fn ordered_icon_elements_for_window(
     renderer: &mut GlesRenderer,
-    space: &Space<Window>,
     decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
     window: &Window,
+    output_geo: Rectangle<i32, Logical>,
+    scale: Scale<f64>,
     alpha: f32,
 ) -> Result<Vec<(usize, crate::backend::text::DecorationTextureElements)>, GlesError> {
-    crate::backend::icon::ordered_icon_elements_for_window(
-        renderer,
-        space,
-        decorations,
-        output,
-        window,
-        alpha,
-    )
+    match decorations.get(window) {
+        Some(decoration) => {
+            ordered_icon_elements_for_decoration(renderer, decoration, output_geo, scale, alpha)
+        }
+        None => Ok(Vec::new()),
+    }
 }
 
 pub fn ordered_icon_elements_for_decoration(
@@ -293,22 +263,22 @@ pub fn ordered_icon_elements_for_decoration(
     )
 }
 
+/// `output_geo` and `scale` are those of the composition being built, which for
+/// a render texture are not the output's.
 pub fn ordered_text_elements_for_window(
     renderer: &mut GlesRenderer,
-    space: &Space<Window>,
     decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
     window: &Window,
+    output_geo: Rectangle<i32, Logical>,
+    scale: Scale<f64>,
     alpha: f32,
 ) -> Result<Vec<(usize, crate::backend::text::DecorationTextureElements)>, GlesError> {
-    crate::backend::text::ordered_text_elements_for_window(
-        renderer,
-        space,
-        decorations,
-        output,
-        window,
-        alpha,
-    )
+    match decorations.get(window) {
+        Some(decoration) => {
+            ordered_text_elements_for_decoration(renderer, decoration, output_geo, scale, alpha)
+        }
+        None => Ok(Vec::new()),
+    }
 }
 
 pub fn ordered_text_elements_for_decoration(

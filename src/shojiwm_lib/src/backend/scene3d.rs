@@ -16,12 +16,12 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             ContextId, Offscreen, Renderer, Texture,
-            element::{Id, texture::TextureRenderElement},
+            element::Id,
             gles::{GlesError, GlesRenderer, GlesTexture, ffi, link_program},
             utils::DamageBag,
         },
     },
-    utils::{Buffer, Physical, Rectangle, Scale, Size},
+    utils::{Buffer, Physical, Rectangle, Size},
 };
 
 use super::composition::{FrontToBack, Mat4, Object3d, Scene3dSpec};
@@ -258,16 +258,14 @@ impl Scene3dTarget {
         &self,
         renderer: &GlesRenderer,
         geometry: Rectangle<i32, Physical>,
-        scale: Scale<f64>,
-    ) -> Option<TextureRenderElement<GlesTexture>> {
+    ) -> Option<super::exact_texture::ExactTextureElement> {
         let texture = self.texture.as_ref()?;
         Some(super::composition::texture_element(
             renderer,
             &self.id,
             texture,
             &self.damage,
-            geometry,
-            scale,
+            super::exact_texture::TexturePlacement::whole(geometry, texture.size()),
             1.0,
         ))
     }

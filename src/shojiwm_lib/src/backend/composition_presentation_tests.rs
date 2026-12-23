@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
-use smithay::backend::renderer::element::texture::TextureRenderElement;
 use smithay::backend::renderer::element::{
     Id, Kind, PrimaryScanoutOutput, RenderElementPresentationState, RenderElementState,
     RenderElementStates,
@@ -218,21 +217,23 @@ impl CompositionScene for GpuScene {
             )
             .unwrap();
             let snapshot = self.snapshot.as_ref().unwrap();
-            Ok(vec![Self::Element::Snapshot(texture_element(
+            Ok(vec![Self::Element::Composited(texture_element(
                 &self.renderer,
                 &snapshot.id,
                 &snapshot.texture,
                 &snapshot.damage,
-                Rectangle::from_size((16, 16).into()),
-                Scale::from(1.0),
+                super::exact_texture::TexturePlacement::whole(
+                    Rectangle::from_size((16, 16).into()),
+                    (16, 16).into(),
+                ),
                 1.0,
             ))])
         } else {
             Ok(elements)
         }
     }
-    fn texture(&self, e: TextureRenderElement<GlesTexture>) -> Self::Element {
-        Self::Element::Snapshot(e)
+    fn texture(&self, e: super::exact_texture::ExactTextureElement) -> Self::Element {
+        Self::Element::Composited(e)
     }
     fn solid(&self, e: SolidColorRenderElement) -> Self::Element {
         Self::Element::Blink(e)

@@ -1968,6 +1968,18 @@ export class HybridWindowManager {
       .sort((a, b) => a.index - b.index);
   }
 
+  /** Ends a workspace slide on `monitor`, by keys or by fingers, where it is headed. */
+  public settleWorkspaces(monitor: string) {
+    if (this.workspaceGesture?.monitor === monitor) {
+      this.workspaceGesture = null;
+    }
+    for (const workspace of this.workspaces.values()) {
+      if (workspace.monitor === monitor) {
+        workspace.showInstantly(workspace.isActive());
+      }
+    }
+  }
+
   /** Name (connector) of the monitor under the cursor; updated on pointer move. */
   public getCurrentMonitorName(): string {
     this.syncWorkspaces();
@@ -2142,6 +2154,11 @@ export class HybridWindowManager {
        * animates the change itself.
        */
       instant?: boolean;
+      /**
+       * In a tiled workspace: "center" (the default) always scrolls the
+       * window to the middle, "ifNeeded" only when it is not whole in view.
+       */
+      pan?: "center" | "ifNeeded";
     } = {},
   ): boolean {
     const window = this.findWindowById(windowId);
@@ -2181,10 +2198,13 @@ export class HybridWindowManager {
       instant,
     });
 
-    // Always pan to the target inside the workspace (force-center even if it
-    // is already on-screen). This is the "go to this window" gesture.
+    // Pan to the target inside the workspace, by default even if it is
+    // already on-screen. This is the "go to this window" gesture.
     if (workspace.isTiled) {
-      workspace.panToWindow(window, { animate: !instant });
+      workspace.panToWindow(window, {
+        animate: !instant,
+        center: options.pan !== "ifNeeded" || !workspace.showsWholeTile(window),
+      });
     }
 
     // Focus last so it overrides switchWorkspaceTo's focusActiveWindow().
@@ -4633,7 +4653,10 @@ export class Workspace {
    * normal `scrollToWindow` which is a no-op when already visible) and animate
    * the layout. Used by dock clicks and any other "jump to window" gesture.
    */
-  public panToWindow(window: WaylandWindow, options: { animate?: boolean } = {}) {
+  public panToWindow(
+    window: WaylandWindow,
+    options: { animate?: boolean; center?: boolean } = {},
+  ) {
     if (!this.isTiled) {
       return;
     }
@@ -4641,8 +4664,21 @@ export class Workspace {
       return;
     }
     this.activeWindowId = window.id;
-    this.scrollToWindow(window, { force: true });
+    this.scrollToWindow(window, { force: options.center ?? true });
     this.applyLayout({ animate: options.animate ?? true });
+  }
+
+  /** Whether the scroll position shows the whole of a tile. */
+  public showsWholeTile(window: WaylandWindow): boolean {
+    const tileable = this.tileableWindows();
+    const index = tileable.findIndex((current) => current.id === window.id);
+    if (index < 0) {
+      return false;
+    }
+    const viewportRect = this.tileViewportRect();
+    const left = this.tileLeftForIndex(tileable, index, viewportRect) - this.scrollOffset;
+    const right = left + this.tileWidthForWindow(window, viewportRect);
+    return left > -1 && right < read(viewportRect.width) + 1;
   }
 
   public focusWindowUnderPointer(

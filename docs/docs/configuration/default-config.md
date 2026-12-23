@@ -92,8 +92,9 @@ See [Flip 3D](#flip-3d) below. With `WINDOW_SWITCHER_STYLE = "grid"` in
 ### Overview
 
 Every workspace of the monitor under the cursor, stacked top to bottom and seen
-from further away (`packages/config/src/overview.tsx`). Minimized windows are
-not shown.
+from further away (`packages/config/src/overview.tsx`), over the darkened
+wallpaper. Minimized windows are not shown. Going to a tiled window scrolls its
+workspace only when the window is not whole in view there.
 
 | Shortcut | Action |
 | --- | --- |
@@ -107,8 +108,8 @@ not shown.
 | Pinch | Zoom about the cursor; all the way in enters that workspace |
 | `Escape`, `Super` + `O`, click outside the workspaces | Back to where it was opened |
 
-The constants at the top of `overview.tsx` set the zoom, the gaps, the speed of
-the gestures and the motion. The frame round the picked window has the
+The constants at the top of `overview.tsx` set the zoom, the gaps, how dark the
+wallpaper is, the speed of the gestures and the motion. The frame round the picked window has the
 `primary` color of the scheme.
 
 ### System (built into the compositor)

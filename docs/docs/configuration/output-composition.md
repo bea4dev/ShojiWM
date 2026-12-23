@@ -158,7 +158,11 @@ texture is shown (see [per-window textures](./output-composition-recipes.md#per-
 - Each texture and each 3D scene is an offscreen buffer the size of its area, kept
   while the plan uses it and released when it stops.
 - A 3D scene redraws only when its camera, planes or textures change.
-- One plan may declare at most 64 textures.
+- One plan may declare at most 256 textures.
+- A `<TextureView>` is placed to a fraction of a pixel, so one that moves or zooms
+  does not jump or change its size from frame to frame. One drawn at less than half its
+  resolution skips pixels; draw it from a second texture of half the `scale` that
+  shows the first (`halved` in `overview.tsx`).
 
 ## Backends
 

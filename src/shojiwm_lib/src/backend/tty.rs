@@ -4850,6 +4850,7 @@ render_elements! {
     RelocatedText=RelocateRenderElement<crate::backend::text::DecorationTextureElements>,
     TransformedText=RelocateRenderElement<RescaleRenderElement<RelocateRenderElement<crate::backend::text::DecorationTextureElements>>>,
     Snapshot=TextureRenderElement<GlesTexture>,
+    Composited=crate::backend::exact_texture::ExactTextureElement,
     TransformedSnapshot=RelocateRenderElement<RescaleRenderElement<TextureRenderElement<GlesTexture>>>,
     Damage=crate::backend::damage::DamageOnlyElement,
     Blink=SolidColorRenderElement,
@@ -4877,6 +4878,7 @@ fn tty_render_element_name(element: &TtyRenderElements) -> &'static str {
         TtyRenderElements::RelocatedText(_) => "RelocatedText",
         TtyRenderElements::TransformedText(_) => "TransformedText",
         TtyRenderElements::Snapshot(_) => "Snapshot",
+        TtyRenderElements::Composited(_) => "Composited",
         TtyRenderElements::TransformedSnapshot(_) => "TransformedSnapshot",
         TtyRenderElements::Damage(_) => "Damage",
         TtyRenderElements::Blink(_) => "Blink",
@@ -5056,9 +5058,9 @@ impl<'a> ProfiledTtyRenderElement<'a> {
             TtyRenderElements::Text(_)
             | TtyRenderElements::RelocatedText(_)
             | TtyRenderElements::TransformedText(_) => "tty-element-text-draw",
-            TtyRenderElements::Snapshot(_) | TtyRenderElements::TransformedSnapshot(_) => {
-                "tty-element-snapshot-draw"
-            }
+            TtyRenderElements::Snapshot(_)
+            | TtyRenderElements::TransformedSnapshot(_)
+            | TtyRenderElements::Composited(_) => "tty-element-snapshot-draw",
             TtyRenderElements::Damage(_) => "tty-element-damage-draw",
             TtyRenderElements::Blink(_) => "tty-element-blink-draw",
             TtyRenderElements::Decoration(_)
@@ -11059,8 +11061,10 @@ fn backdrop_items_capture_scene(
             }
             BackdropItem::Composited(composited) => {
                 scene.push(
-                    match composited.capture_element(renderer, capture_origin_physical, scale) {
-                        CompositedElement::Texture(element) => TtyRenderElements::Snapshot(element),
+                    match composited.capture_element(renderer, capture_origin_physical) {
+                        CompositedElement::Texture(element) => {
+                            TtyRenderElements::Composited(element)
+                        }
                         CompositedElement::Solid(element) => TtyRenderElements::Blink(element),
                         CompositedElement::Paint(element) => TtyRenderElements::Decoration(
                             crate::backend::decoration::DecorationSceneElements::Paint(element),
@@ -15529,8 +15533,11 @@ impl crate::backend::composition::CompositionScene for TtyScene<'_> {
         );
     }
 
-    fn texture(&self, element: TextureRenderElement<GlesTexture>) -> TtyRenderElements {
-        TtyRenderElements::Snapshot(element)
+    fn texture(
+        &self,
+        element: crate::backend::exact_texture::ExactTextureElement,
+    ) -> TtyRenderElements {
+        TtyRenderElements::Composited(element)
     }
 
     fn solid(
@@ -16222,10 +16229,10 @@ fn tty_window_stack_elements(
                 let icon_started_at = Instant::now();
                 for (order, element) in decoration::ordered_icon_elements_for_window(
                     &mut *renderer,
-                    space,
                     window_decorations,
-                    output,
                     window,
+                    output_geo,
+                    scale,
                     if use_full_window_snapshot {
                         1.0
                     } else {
@@ -16308,10 +16315,10 @@ fn tty_window_stack_elements(
                 let text_started_at = Instant::now();
                 for (order, element) in decoration::ordered_text_elements_for_window(
                     &mut *renderer,
-                    space,
                     window_decorations,
-                    output,
                     window,
+                    output_geo,
+                    scale,
                     if use_full_window_snapshot {
                         1.0
                     } else {
@@ -17473,10 +17480,10 @@ fn tty_window_stack_elements(
 
                 for (order, element) in decoration::ordered_icon_elements_for_window(
                     &mut *renderer,
-                    space,
                     window_decorations,
-                    output,
                     window,
+                    output_geo,
+                    scale,
                     source_alpha,
                 )? {
                     source_ui_elements.extend(
@@ -17488,10 +17495,10 @@ fn tty_window_stack_elements(
 
                 for (order, element) in decoration::ordered_text_elements_for_window(
                     &mut *renderer,
-                    space,
                     window_decorations,
-                    output,
                     window,
+                    output_geo,
+                    scale,
                     source_alpha,
                 )? {
                     source_ui_elements.extend(

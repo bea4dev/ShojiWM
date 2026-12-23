@@ -20,8 +20,6 @@ use smithay::{
             gles::{GlesError, GlesRenderer},
         },
     },
-    desktop::{Space, Window},
-    output::Output,
     utils::{Logical, Rectangle, Scale as OutputScale},
 };
 
@@ -399,71 +397,6 @@ pub fn ordered_icon_elements_for_part(
     alpha: f32,
 ) -> Result<Vec<(usize, crate::backend::text::DecorationTextureElements)>, GlesError> {
     icon_buffers_for(decoration, part)
-        .filter_map(|icon| {
-            memory_icon_element(
-                renderer,
-                icon,
-                decoration.layout.root.rect,
-                decoration.root_subpixel_offset,
-                output_geo,
-                scale,
-                alpha,
-            )
-            .transpose()
-            .map(|result| result.map(|element| (icon.order, element)))
-        })
-        .collect()
-}
-
-pub fn icon_elements_for_window(
-    renderer: &mut GlesRenderer,
-    space: &Space<Window>,
-    decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
-    window: &Window,
-    alpha: f32,
-) -> Result<Vec<crate::backend::text::DecorationTextureElements>, GlesError> {
-    let Some(output_geo) = space.output_geometry(output) else {
-        return Ok(Vec::new());
-    };
-    let scale = OutputScale::from(output.current_scale().fractional_scale());
-    let Some(decoration) = decorations.get(window) else {
-        return Ok(Vec::new());
-    };
-
-    icon_buffers_for(decoration, DecorationPart::Window)
-        .filter_map(|icon| {
-            memory_icon_element(
-                renderer,
-                icon,
-                decoration.layout.root.rect,
-                decoration.root_subpixel_offset,
-                output_geo,
-                scale,
-                alpha,
-            )
-            .transpose()
-        })
-        .collect()
-}
-
-pub fn ordered_icon_elements_for_window(
-    renderer: &mut GlesRenderer,
-    space: &Space<Window>,
-    decorations: &HashMap<Window, WindowDecorationState>,
-    output: &Output,
-    window: &Window,
-    alpha: f32,
-) -> Result<Vec<(usize, crate::backend::text::DecorationTextureElements)>, GlesError> {
-    let Some(output_geo) = space.output_geometry(output) else {
-        return Ok(Vec::new());
-    };
-    let scale = OutputScale::from(output.current_scale().fractional_scale());
-    let Some(decoration) = decorations.get(window) else {
-        return Ok(Vec::new());
-    };
-
-    icon_buffers_for(decoration, DecorationPart::Window)
         .filter_map(|icon| {
             memory_icon_element(
                 renderer,

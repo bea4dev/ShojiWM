@@ -9,6 +9,7 @@ pub mod damage;
 pub mod damage_blink;
 pub mod decoration;
 pub mod dnd;
+pub mod exact_texture;
 pub mod fps_counter;
 pub mod hdr_cursor;
 pub mod hdr_pipeline;
