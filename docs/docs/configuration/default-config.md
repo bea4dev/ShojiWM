@@ -94,7 +94,9 @@ See [Flip 3D](#flip-3d) below. With `WINDOW_SWITCHER_STYLE = "grid"` in
 Every workspace of the monitor under the cursor, stacked top to bottom and seen
 from further away (`packages/config/src/overview.tsx`), over the darkened
 wallpaper. Minimized windows are not shown. Going to a tiled window scrolls its
-workspace only when the window is not whole in view there.
+workspace only when the window is not whole in view there. As the view moves
+away, what was out of sight comes in one after another, from the middle of the
+screen outwards.
 
 | Shortcut | Action |
 | --- | --- |

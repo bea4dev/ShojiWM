@@ -281,6 +281,50 @@ test("neighbours get their textures one frame at a time, then everything rests",
   assert.equal(polls.length, 0, "no polls while nothing moves");
 });
 
+test("what was out of sight comes in from the middle outwards", () => {
+  // Beside the screen on both sides, then ever further down.
+  const { overview, windows } = setup([[1, 400], [1, 3000], [2, 660], [2, 3200], [3, 660]]);
+  overview.toggle(OUTPUT);
+  const since = new Map<string, number>();
+  const start = now;
+  while (now < start + 1500) {
+    frames(8);
+    const { window, wallpapers } = drawn(overview);
+    windows.forEach((shown, index) => {
+      if (window(shown) && !since.has(`${index}`)) since.set(`${index}`, now - start);
+    });
+    const count = `rows ${wallpapers.length}`;
+    if (!since.has(count)) since.set(count, now - start);
+  }
+  const at = (key: string) => since.get(key) ?? Number.NaN;
+  assert.ok(at("0") < 10, "what was in sight stays");
+  const order = ["rows 2", "2", "rows 3", "4"].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.equal(new Set(order).size, 4, `one after another: ${order}`);
+  assert.ok(at("2") < at("1") && at("1") < at("3"), "the nearer ones first");
+  assert.ok(at("3") < 700);
+  assert.equal(polls.length, 0, "no polls once all are there");
+});
+
+test("a workspace entered before it came in is there on arrival", () => {
+  const { overview, windows, active } = setup();
+  overview.toggle(OUTPUT);
+  frames(20);
+  assert.equal(drawn(overview).wallpapers.length, 1);
+  press("Down");
+  press("Down");
+  press("Return");
+  let last = drawn(overview);
+  for (let next = draw(overview); next; next = draw(overview)) {
+    last = next;
+    frames(8);
+  }
+  assert.equal(active(), 3);
+  assert.ok(last.window(windows[4]));
+  near(last.window(windows[4])?.width, 696, 2);
+  near(last.wallpapers.at(-1)?.rect?.width, WIDTH, 2);
+});
+
 test("minimized windows are not shown", () => {
   const { overview, windows } = setup();
   windows[1].state[WINDOW_STATE_MINIMIZED].set(true);
