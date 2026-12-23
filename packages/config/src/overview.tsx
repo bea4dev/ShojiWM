@@ -63,6 +63,7 @@ import {
   SPATIAL_SLOW,
   spring,
   SpringValue,
+  type Spring,
 } from "./md3e/motion";
 import { rgbaNow } from "./md3e/theme";
 
@@ -81,7 +82,7 @@ const ROW_GAP = 0.08;
 /** Room around each window's texture for its shadow. */
 const MARGIN = 48;
 /** The selection frame: its width, its distance from the window, its glow. */
-const FRAME = { width: 4, distance: 5, glow: 28, windowRadius: 16 };
+const FRAME = { width: 2, distance: 5, glow: 28, windowRadius: 16 };
 /** How much larger the selected window is drawn. */
 const LIFT = 0.03;
 /** What comes into view grows from this size. */
@@ -91,20 +92,30 @@ const FOLLOW_MARGIN = 56;
 
 // ---- Motion.
 
+/** How fast everything moves: 1 is the pace of ./md3e/motion.ts. */
+const SPEED = 1.25;
+/** The same motion, `SPEED` times as fast. */
+const paced = ({ dampingRatio, stiffness }: Spring) => spring(dampingRatio, stiffness * SPEED ** 2);
+/** Opening. */
+const ENTER = paced(SPATIAL_SLOW);
+/** The view going somewhere, and what comes into view. */
+const MOVE = paced(SPATIAL_DEFAULT);
+const LIFTING = paced(SPATIAL_FAST);
+const FADE = paced(EFFECTS_DEFAULT);
 /** The frame's leading edges run ahead, the trailing ones catch up (the bar's workspace pill). */
-const FRAME_LEAD = spring(0.7, 900);
-const FRAME_TRAIL = spring(0.85, 260);
+const FRAME_LEAD = paced(spring(0.7, 900));
+const FRAME_TRAIL = paced(spring(0.85, 260));
 /** Going back to the desktop never overshoots: past zoom 1 the edges would show. */
-const LEAVE = spring(1, 380);
+const LEAVE = paced(spring(1, 380));
 /** The view after a flick: how long it coasts (ms, time constant). */
 const COAST_MS = 325;
 /** The first frame draws the first textures; counting all of it would skip motion. */
 const FIRST_STEP_MAX_MS = 1000 / 60;
 const STEP_MAX_MS = 50;
 /** Between two workspaces appearing (ms). */
-const ROW_STAGGER_MS = 45;
+const ROW_STAGGER_MS = 45 / SPEED;
 /** The blur fading back in after closing (ms). */
-const BLUR_FADE_MS = 350;
+const BLUR_FADE_MS = 350 / SPEED;
 /** Frames keep coming this long after a window opened, closed or was resized (ms). */
 const SETTLE_MS = 700;
 
@@ -385,7 +396,7 @@ export function createOverview(options: OverviewOptions): Overview {
 
   // ---- The camera.
 
-  function moveView(session: Session, view: View, by = SPATIAL_DEFAULT) {
+  function moveView(session: Session, view: View, by = MOVE) {
     session.coasting = { x: false, y: false };
     session.camera.x.to(view.x, by);
     session.camera.y.to(view.y, by);
@@ -455,7 +466,7 @@ export function createOverview(options: OverviewOptions): Overview {
       spring.target = spring.value;
       if (spring.value < low || spring.value > high) {
         coasting[name] = false;
-        spring.to(Math.min(high, Math.max(low, spring.value)), SPATIAL_DEFAULT);
+        spring.to(Math.min(high, Math.max(low, spring.value)), MOVE);
       } else if (Math.abs(spring.velocity) * camera.zoom.value < 8) {
         coasting[name] = false;
         spring.set(spring.value);
@@ -667,8 +678,8 @@ export function createOverview(options: OverviewOptions): Overview {
 
   function newCard(appear: number): Card {
     return {
-      appear: new SpringValue(appear, SPATIAL_DEFAULT),
-      lift: new SpringValue(0, SPATIAL_FAST),
+      appear: new SpringValue(appear, MOVE),
+      lift: new SpringValue(0, LIFTING),
       shiftX: new SpringValue(0, LEAVE, 0.05),
       shiftY: new SpringValue(0, LEAVE, 0.05),
       full: false,
@@ -775,7 +786,7 @@ export function createOverview(options: OverviewOptions): Overview {
     const rows = workspaces.map((workspace, index): Row => ({
       workspace,
       y: Math.round(index * size.height * (1 + ROW_GAP)),
-      appear: new SpringValue(workspace === home ? 1 : 0, SPATIAL_DEFAULT),
+      appear: new SpringValue(workspace === home ? 1 : 0, MOVE),
       startAtMs: Number.POSITIVE_INFINITY,
     }));
     const homeRow = rows.find((row) => row.workspace === home) as Row;
@@ -788,9 +799,9 @@ export function createOverview(options: OverviewOptions): Overview {
       wallpaperHalvings: 0,
       backdrop: false,
       camera: {
-        x: new SpringValue(start.x, SPATIAL_DEFAULT, 0.05),
-        y: new SpringValue(start.y, SPATIAL_DEFAULT, 0.05),
-        zoom: new SpringValue(1, SPATIAL_SLOW, 0.00005),
+        x: new SpringValue(start.x, MOVE, 0.05),
+        y: new SpringValue(start.y, MOVE, 0.05),
+        zoom: new SpringValue(1, ENTER, 0.00005),
       },
       coasting: { x: false, y: false },
       gesture: null,
@@ -802,8 +813,8 @@ export function createOverview(options: OverviewOptions): Overview {
         right: new SpringValue(0, FRAME_LEAD, 0.05),
         bottom: new SpringValue(0, FRAME_LEAD, 0.05),
       },
-      frameAlpha: new SpringValue(0, EFFECTS_DEFAULT),
-      depth: new SpringValue(0, EFFECTS_DEFAULT),
+      frameAlpha: new SpringValue(0, FADE),
+      depth: new SpringValue(0, FADE),
       leaving: false,
       leaveTo: homeRow,
       grab: null,
@@ -872,7 +883,7 @@ export function createOverview(options: OverviewOptions): Overview {
       session.gesture = { kind: "follow", from: viewNow(session), to: target, progress: 0, opening: true };
       ensureTicking(session);
     } else {
-      moveView(session, target, SPATIAL_SLOW);
+      moveView(session, target, ENTER);
     }
   }
 
@@ -1192,7 +1203,7 @@ export function createOverview(options: OverviewOptions): Overview {
     if (gesture.opening) {
       session.camera.zoom.velocity = (to.zoom - from.zoom) * rate;
       if (through) {
-        moveView(session, to, SPATIAL_DEFAULT);
+        moveView(session, to, MOVE);
       } else {
         // Going in too fast would overshoot the desktop.
         session.camera.zoom.velocity = 0;

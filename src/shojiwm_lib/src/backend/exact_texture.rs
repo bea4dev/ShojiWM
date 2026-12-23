@@ -4,7 +4,7 @@ use smithay::{
     backend::renderer::{
         ContextId, Renderer,
         element::{Element, Id, RenderElement, UnderlyingStorage},
-        gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
+        gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture, ffi},
         utils::{CommitCounter, DamageSet, DamageSnapshot, OpaqueRegions},
     },
     utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
@@ -183,6 +183,17 @@ impl RenderElement<GlesRenderer> for ExactTextureElement {
             tracing::warn!("a composition texture belongs to another renderer");
             return Ok(());
         }
+        // `src` may reach past the texture. One that was made to draw into
+        // wraps around there unless told otherwise, and would show its
+        // opposite edge.
+        let texture = self.texture.tex_id();
+        frame.with_context(|gl| unsafe {
+            gl.BindTexture(ffi::TEXTURE_2D, texture);
+            for side in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
+                gl.TexParameteri(ffi::TEXTURE_2D, side, ffi::CLAMP_TO_EDGE as i32);
+            }
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+        })?;
         frame.render_texture_from_to(
             &self.texture,
             src,
@@ -263,5 +274,85 @@ mod tests {
             placement.pixels(Rectangle::new((400, 0).into(), (5, 5).into())),
             None
         );
+    }
+
+    /// The pixels that a texture only partly covers show its own edge, not the
+    /// opposite one (OpenGL wraps around unless told otherwise).
+    #[test]
+    #[ignore = "requires surfaceless EGL; renders only offscreen buffers"]
+    fn an_edge_does_not_show_the_opposite_one() {
+        use smithay::backend::{
+            allocator::Fourcc,
+            egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
+            renderer::{Bind, Color32F, ExportMem, Frame, Offscreen},
+        };
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.unwrap();
+        let context = EGLContext::new(&display).unwrap();
+        let mut renderer = unsafe { GlesRenderer::new(context) }.unwrap();
+        let (red, blue) = (
+            Color32F::new(1.0, 0.0, 0.0, 1.0),
+            Color32F::new(0.0, 0.0, 1.0, 1.0),
+        );
+        // Red, with the last row and the last column blue.
+        let mut texture: GlesTexture =
+            Offscreen::create_buffer(&mut renderer, Fourcc::Abgr8888, (8, 8).into()).unwrap();
+        {
+            let mut target = renderer.bind(&mut texture).unwrap();
+            let mut frame = renderer
+                .render(&mut target, (8, 8).into(), Transform::Normal)
+                .unwrap();
+            frame
+                .clear(blue, &[Rectangle::from_size((8, 8).into())])
+                .unwrap();
+            frame
+                .clear(red, &[Rectangle::from_size((7, 7).into())])
+                .unwrap();
+            let _ = frame.finish().unwrap();
+        }
+        // The first pixels are covered by a tenth.
+        let placement = TexturePlacement::new(
+            Rectangle::new((3.9, 3.9).into(), (8.0, 8.0).into()),
+            (8, 8).into(),
+        )
+        .unwrap();
+        let element = ExactTextureElement::new(
+            &renderer,
+            Id::new(),
+            texture,
+            DamageSnapshot::empty(),
+            placement,
+            1.0,
+        );
+        let mut output: GlesTexture =
+            Offscreen::create_buffer(&mut renderer, Fourcc::Abgr8888, (16, 16).into()).unwrap();
+        let mut target = renderer.bind(&mut output).unwrap();
+        let mut frame = renderer
+            .render(&mut target, (16, 16).into(), Transform::Normal)
+            .unwrap();
+        let geometry = placement.geometry;
+        element
+            .draw(
+                &mut frame,
+                placement.src,
+                geometry,
+                &[Rectangle::from_size(geometry.size)],
+                &[],
+                None,
+            )
+            .unwrap();
+        let _ = frame.finish().unwrap();
+        let mapping = renderer
+            .copy_framebuffer(
+                &target,
+                Rectangle::from_size((16, 16).into()),
+                Fourcc::Abgr8888,
+            )
+            .unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap().to_vec();
+        drop(target);
+        for (x, y) in [(3, 6), (6, 3), (3, 3)] {
+            let at = (y * 16 + x) * 4;
+            assert_eq!(pixels[at..at + 4], [255, 0, 0, 255], "pixel {x},{y}");
+        }
     }
 }
