@@ -36,8 +36,8 @@ use tracing::{info, warn};
 use crate::backend::visual::{PreciseLogicalRect, SnappedLogicalRect};
 use crate::ssd::{
     BlendMode, CompiledEffect, EffectInput, EffectInvalidationPolicy, EffectStage,
-    EffectStateResizePolicy, EffectStateTexture, EffectStateTextureFormat, LogicalRect, NoiseKind,
-    NoiseStage, ShaderModule, ShaderStage, ShaderUniformValue,
+    EffectStateResizePolicy, EffectStateTexture, EffectStateTextureFormat, LogicalRect,
+    LowResolutionInput, NoiseKind, NoiseStage, ShaderModule, ShaderStage, ShaderUniformValue,
 };
 
 #[derive(Debug, Clone)]
@@ -2887,15 +2887,17 @@ pub(crate) fn effect_shortcuts_disabled() -> bool {
 /// it is. A shader not built yet is unknown, so its first frame goes the long way.
 fn takes_low_resolution_input(stage: &ShaderStage, optimize: crate::ssd::EffectOptimize) -> bool {
     !effect_shortcuts_disabled()
-        && optimize.low_resolution_input.unwrap_or_else(|| {
-            READS_INPUT_IN_PLACE.with(|shaders| {
+        && match optimize.low_resolution_input {
+            LowResolutionInput::Auto => READS_INPUT_IN_PLACE.with(|shaders| {
                 shaders
                     .borrow()
                     .get(&stage.shader.path)
                     .copied()
                     .unwrap_or(false)
-            })
-        })
+            }),
+            LowResolutionInput::Always => true,
+            LowResolutionInput::Never => false,
+        }
 }
 
 fn shader_file_stamp(path: &str) -> ShaderFileStamp {
@@ -7629,7 +7631,12 @@ mod reduced_blur_tests {
         // The masks bind the layer, which is opaque in some places only.
         let mask = backdrop(renderer);
         let region = content();
-        let outputs = [Some(false), None, Some(true)].map(|low_resolution_input| {
+        let outputs = [
+            LowResolutionInput::Never,
+            LowResolutionInput::Auto,
+            LowResolutionInput::Always,
+        ]
+        .map(|low_resolution_input| {
             let mut effect = effect(
                 4,
                 2,
@@ -7680,7 +7687,11 @@ mod reduced_blur_tests {
             };
             assert_eq!(
                 takes_low_resolution_input(stage, effect.optimize),
-                low_resolution_input.unwrap_or(in_place)
+                match low_resolution_input {
+                    LowResolutionInput::Auto => in_place,
+                    LowResolutionInput::Always => true,
+                    LowResolutionInput::Never => false,
+                }
             );
             // The stage itself still draws every pixel.
             assert_eq!(texture.size(), SIZE.into());

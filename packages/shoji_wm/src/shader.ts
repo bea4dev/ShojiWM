@@ -74,10 +74,12 @@ export interface CompileEffectOptions {
    */
   alpha?: EffectAlphaMode;
   /**
-   * Overrides for ShojiWM's automatic shortcuts, for this effect only: effects inside `unit()`
-   * and `renderTo()` have their own. See {@link EffectOptimizeOptions}.
-   * ShojiWM が自動で行う処理の省略を、このエフェクトに限って明示的に指定します。`unit()` や
-   * `renderTo()` の中のエフェクトには、それぞれの指定が使われます。
+   * Shortcuts ShojiWM may take in this pipeline. They default to `"auto"`; writing that out
+   * tells readers of the config about them. Effects inside `unit()` and `renderTo()` have their
+   * own. See {@link EffectOptimizeOptions}.
+   * このパイプラインで ShojiWM が行ってよい処理の省略です。省略時は `"auto"` ですが、明示して
+   * おくと設定を読む人にも伝わります。`unit()` や `renderTo()` の中のエフェクトには、それぞれの
+   * 指定が使われます。
    */
   optimize?: EffectOptimizeOptions;
 }

@@ -274,7 +274,7 @@ Options:
 | `pipeline` | stage array | Stages applied in order |
 | `invalidate` | policy | When to re-render (default: source damage with zero padding) |
 | `alpha` | `"opaque" \| "preserve"` | Final output-alpha policy (default `"opaque"`) |
-| `optimize` | `{ lowResolutionInput?: boolean }` | Overrides an [automatic shortcut](#a-shader-after-a-reduced-blur) (default: automatic) |
+| `optimize` | `{ lowResolutionInput?: boolean \| "auto" }` | [Shortcuts](#a-shader-after-a-reduced-blur) the pipeline may take (default `"auto"`) |
 | `outsets` | `EffectOutsets` | (window/layer/popup effects) render beyond the surface bounds |
 
 ### Sources
@@ -396,9 +396,12 @@ compileLayerEffect({
 
 | `lowResolutionInput` | Effect |
 | --- | --- |
-| omitted | Only for shaders where it makes no difference |
+| `"auto"` (default) | Only for shaders where it makes no difference |
 | `true` | For any shader; one that reads `tex` at other coordinates may come out very slightly different |
 | `false` | Never |
+
+Leaving it out is the same as `"auto"`. The default config writes `"auto"` out, so
+that anyone reading or changing its shaders knows the shortcut is there.
 
 It applies to the shader stages of that effect, not to effects inside `unit()` or
 `renderTo()`, which have their own `optimize`. A `save()` or `blend()` right after

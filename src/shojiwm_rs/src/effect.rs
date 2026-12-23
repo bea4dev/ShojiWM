@@ -21,9 +21,9 @@ use std::collections::BTreeMap;
 use shojiwm_lib::ssd::{
     BackdropBlur, BlendMode, CompiledEffect, EffectAlphaMode, EffectDependency, EffectInput,
     EffectInvalidationPolicy, EffectOptimize, EffectOutsets, EffectRegion, EffectStage,
-    EffectStateResizePolicy, EffectStateTexture, EffectStateTextureFormat, NoiseKind, NoiseStage,
-    ShaderModule, ShaderStage as CompiledShaderStage, ShaderUniformValue, WindowEffectConfig,
-    WindowEffectSlot, WindowSourceInclude,
+    EffectStateResizePolicy, EffectStateTexture, EffectStateTextureFormat, LowResolutionInput,
+    NoiseKind, NoiseStage, ShaderModule, ShaderStage as CompiledShaderStage, ShaderUniformValue,
+    WindowEffectConfig, WindowEffectSlot, WindowSourceInclude,
 };
 
 use crate::{
@@ -504,10 +504,10 @@ impl Effect {
     }
 
     /// Whether a shader stage right after a blur with a reduced `scale` may get the blur's
-    /// small texture as `tex` (`optimize: { lowResolutionInput }`). Without this it does where
-    /// the result is the same apart from rounding.
-    pub fn low_resolution_input(mut self, allowed: bool) -> Self {
-        self.optimize.low_resolution_input = Some(allowed);
+    /// small texture as `tex` (`optimize: { lowResolutionInput }`): `true`, `false` or the
+    /// default [`LowResolutionInput::Auto`], where the result is the same apart from rounding.
+    pub fn low_resolution_input(mut self, mode: impl Into<LowResolutionInput>) -> Self {
+        self.optimize.low_resolution_input = mode.into();
         self
     }
 
@@ -770,9 +770,12 @@ mod tests {
         assert!(effect.has_reactive_uniforms());
         let compiled = effect.compile();
         assert_eq!(compiled.capture_padding, 24);
-        assert_eq!(compiled.optimize.low_resolution_input, None);
-        let forced = effect.clone().low_resolution_input(true).compile();
-        assert_eq!(forced.optimize.low_resolution_input, Some(true));
+        let mode = |effect: Effect| effect.compile().optimize.low_resolution_input;
+        assert_eq!(mode(effect.clone()), LowResolutionInput::Auto);
+        let forced = effect.clone().low_resolution_input(true);
+        assert_eq!(mode(forced.clone()), LowResolutionInput::Always);
+        let automatic = forced.low_resolution_input(LowResolutionInput::Auto);
+        assert_eq!(mode(automatic), LowResolutionInput::Auto);
         assert_eq!(
             compiled.blur_stage(),
             Some(BackdropBlur {

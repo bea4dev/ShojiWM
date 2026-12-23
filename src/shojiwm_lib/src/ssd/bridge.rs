@@ -6,12 +6,12 @@ use super::{
     DecorationInteractionHandlers, DecorationNode, DecorationNodeKind,
     DecorationStateChangeHandler, DecorationStyle, Edges, EffectAlphaMode, EffectInput,
     EffectInvalidationPolicy, EffectOptimize, EffectOutsets, EffectRegion, EffectStage, ImageNode,
-    JustifyContent, LabelNode, LayoutDirection, NodeTransform, NoiseKind, NoiseStage, Overflow,
-    PaintShader, PointerEvents, PopupAlign, PopupCollision, PopupDismissHandlers, PopupHandlers,
-    PopupLayer, PopupMode, PopupNode, PopupPlacement, PositionOffsets, ShaderEffectNode,
-    ShaderModule, ShaderStage, ShaderUniformValue, StylePosition, TextShadow, WindowAction,
-    WindowBorderInteraction, WindowEffectConfig, WindowEffectSlot, WindowResizeHitArea,
-    WindowSourceInclude,
+    JustifyContent, LabelNode, LayoutDirection, LowResolutionInput, NodeTransform, NoiseKind,
+    NoiseStage, Overflow, PaintShader, PointerEvents, PopupAlign, PopupCollision,
+    PopupDismissHandlers, PopupHandlers, PopupLayer, PopupMode, PopupNode, PopupPlacement,
+    PositionOffsets, ShaderEffectNode, ShaderModule, ShaderStage, ShaderUniformValue,
+    StylePosition, TextShadow, WindowAction, WindowBorderInteraction, WindowEffectConfig,
+    WindowEffectSlot, WindowResizeHitArea, WindowSourceInclude,
 };
 
 // boxing left as a follow-up (touches all deserialization/match sites)
@@ -232,7 +232,15 @@ pub struct WireCompiledEffect {
 #[serde(rename_all = "camelCase")]
 pub struct WireEffectOptimize {
     #[serde(default)]
-    pub low_resolution_input: Option<bool>,
+    pub low_resolution_input: Option<WireLowResolutionInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum WireLowResolutionInput {
+    Allowed(bool),
+    /// "auto"
+    Mode(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -829,6 +837,13 @@ fn decode_compiled_effect(
         Some(_) => return Err(DecorationBridgeError::InvalidShaderDescriptor),
     };
 
+    let low_resolution_input = match value.optimize.unwrap_or_default().low_resolution_input {
+        None => LowResolutionInput::Auto,
+        Some(WireLowResolutionInput::Allowed(allowed)) => allowed.into(),
+        Some(WireLowResolutionInput::Mode(mode)) if mode == "auto" => LowResolutionInput::Auto,
+        Some(_) => return Err(DecorationBridgeError::InvalidShaderDescriptor),
+    };
+
     let effect = CompiledEffect {
         input,
         capture_padding: value.capture_padding.max(0),
@@ -836,7 +851,7 @@ fn decode_compiled_effect(
         pipeline: stages,
         alpha,
         optimize: EffectOptimize {
-            low_resolution_input: value.optimize.unwrap_or_default().low_resolution_input,
+            low_resolution_input,
         },
     };
     validate_effect_state_descriptors(&effect)?;
@@ -1939,22 +1954,28 @@ mod tests {
                 r#"{{ "kind": "compiled-effect", "pipeline": [{{ "kind": "noise" }}]{optimize} }}"#
             ))
             .expect("effect should deserialize");
-            CompiledEffect::try_from(wire)
-                .expect("effect should decode")
-                .optimize
-                .low_resolution_input
+            CompiledEffect::try_from(wire).map(|effect| effect.optimize.low_resolution_input)
         };
-        assert_eq!(decode(""), None);
-        assert_eq!(decode(r#", "optimize": null"#), None);
-        assert_eq!(decode(r#", "optimize": {}"#), None);
-        assert_eq!(
-            decode(r#", "optimize": { "lowResolutionInput": true }"#),
-            Some(true)
-        );
-        assert_eq!(
-            decode(r#", "optimize": { "lowResolutionInput": false }"#),
-            Some(false)
-        );
+        for (optimize, expected) in [
+            ("", LowResolutionInput::Auto),
+            (r#", "optimize": null"#, LowResolutionInput::Auto),
+            (r#", "optimize": {}"#, LowResolutionInput::Auto),
+            (
+                r#", "optimize": { "lowResolutionInput": "auto" }"#,
+                LowResolutionInput::Auto,
+            ),
+            (
+                r#", "optimize": { "lowResolutionInput": true }"#,
+                LowResolutionInput::Always,
+            ),
+            (
+                r#", "optimize": { "lowResolutionInput": false }"#,
+                LowResolutionInput::Never,
+            ),
+        ] {
+            assert_eq!(decode(optimize).unwrap(), expected, "{optimize}");
+        }
+        assert!(decode(r#", "optimize": { "lowResolutionInput": "always" }"#).is_err());
     }
 
     #[test]

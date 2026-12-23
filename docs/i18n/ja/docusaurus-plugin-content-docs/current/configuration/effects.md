@@ -269,7 +269,7 @@ namespace で除外できるようにしています。さらに `layerSource()`
 | `pipeline` | ステージ配列 | 順に適用されるステージ |
 | `invalidate` | ポリシー | 再描画のタイミング（デフォルト: paddingなしのsource damage） |
 | `alpha` | `"opaque" \| "preserve"` | 最終出力のアルファ方針（デフォルト `"opaque"`） |
-| `optimize` | `{ lowResolutionInput?: boolean }` | [自動で行う処理の省略](#縮小したブラーの直後のシェーダー)を明示的に指定（デフォルト: 自動） |
+| `optimize` | `{ lowResolutionInput?: boolean \| "auto" }` | パイプラインで行ってよい[処理の省略](#縮小したブラーの直後のシェーダー)（デフォルト `"auto"`） |
 | `outsets` | `EffectOutsets` | （ウィンドウ／レイヤー／ポップアップエフェクト）サーフェス境界の外側に描画 |
 
 ### ソース
@@ -386,9 +386,12 @@ compileLayerEffect({
 
 | `lowResolutionInput` | 動作 |
 | --- | --- |
-| 省略 | 結果が変わらないシェーダーにだけ使う |
+| `"auto"`（デフォルト） | 結果が変わらないシェーダーにだけ使う |
 | `true` | どのシェーダーにも使う。`tex`を別の座標で読むシェーダーでは、結果がごくわずかに変わることがある |
 | `false` | 使わない |
+
+省略した場合は`"auto"`と同じです。既定の設定では、シェーダーを読んだり書き換えたりする人が
+この処理に気づけるように、`"auto"`を明示しています。
 
 指定は、そのエフェクトのシェーダーステージだけに効きます。`unit()`や`renderTo()`の中の
 エフェクトには、それぞれの`optimize`が使われます。ブラーの直後が`save()`や`blend()`の場合は、

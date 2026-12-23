@@ -1198,9 +1198,25 @@ pub enum EffectAlphaMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EffectOptimize {
     /// Whether a shader stage right after a reduced-resolution blur may get the blur's small
-    /// texture as `tex` instead of one scaled back up. `None` decides per shader: only where
-    /// the result is the same apart from rounding.
-    pub low_resolution_input: Option<bool>,
+    /// texture as `tex` instead of one scaled back up.
+    pub low_resolution_input: LowResolutionInput,
+}
+
+/// See [`EffectOptimize::low_resolution_input`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LowResolutionInput {
+    /// Only for shaders where the result is the same apart from rounding.
+    #[default]
+    Auto,
+    /// For any shader.
+    Always,
+    Never,
+}
+
+impl From<bool> for LowResolutionInput {
+    fn from(allowed: bool) -> Self {
+        if allowed { Self::Always } else { Self::Never }
+    }
 }
 
 /// How the compositor treats the opaque region a client declared on its

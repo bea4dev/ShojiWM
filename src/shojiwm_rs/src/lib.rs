@@ -151,9 +151,10 @@ pub mod prelude {
         window_stack::{Placement, WindowStack},
     };
     pub use shojiwm_lib::ssd::{
-        AlignItems, BlendMode, BoxShadow, Color, EffectRegion, ImageFit, JustifyContent, Overflow,
-        PointerEvents, PopupAlign, PopupCollision, PopupDismissReason, PopupLayer, PopupMode,
-        PopupPlacement, StylePosition, TextShadow, WindowAction, WindowContentType,
+        AlignItems, BlendMode, BoxShadow, Color, EffectRegion, ImageFit, JustifyContent,
+        LowResolutionInput, Overflow, PointerEvents, PopupAlign, PopupCollision,
+        PopupDismissReason, PopupLayer, PopupMode, PopupPlacement, StylePosition, TextShadow,
+        WindowAction, WindowContentType,
     };
 }
 

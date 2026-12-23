@@ -640,6 +640,10 @@ const BACKGROUND_BLUR = compileEffect({
   capturePadding: 24,
   invalidate: { kind: "on-source-damage-box", damagePadding: 8 },
   alpha: "preserve",
+  // The shader after the blur reads its quarter-size result directly, instead
+  // of one scaled back up to full resolution first. "auto" does so only while
+  // the shader looks the same either way; true allows it for any shader.
+  optimize: { lowResolutionInput: "auto" },
   pipeline: [dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }), backdropFade()],
 });
 COMPOSITOR.effect.background_effect = computed(() =>
@@ -654,6 +658,8 @@ const LAYER_BLUR_MASK = compileLayerEffect({
   // to the layer's own alpha), so the pipeline's alpha must survive the
   // finish/display passes instead of being forced opaque.
   alpha: "preserve",
+  // As for BACKGROUND_BLUR; the mask itself stays at full resolution.
+  optimize: { lowResolutionInput: "auto" },
   pipeline: [
     dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }),
     shaderStage(loadShader("./src/effect/layer-blur-mask.frag"), {
@@ -688,6 +694,8 @@ const POPUP_BLUR = compilePopupEffect({
   // to the layer's own alpha), so the pipeline's alpha must survive the
   // finish/display passes instead of being forced opaque.
   alpha: "preserve",
+  // As for BACKGROUND_BLUR; the mask itself stays at full resolution.
+  optimize: { lowResolutionInput: "auto" },
   pipeline: [
     dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }),
     shaderStage(loadShader("./src/effect/layer-blur-mask.frag"), {
