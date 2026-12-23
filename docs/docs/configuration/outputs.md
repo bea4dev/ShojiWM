@@ -58,6 +58,8 @@ display['eDP-2'] = {mode: 'disabled'};
 
 `mode` may be omitted for an extend entry (it is the default).
 
+If the configuration turns off every connected output, one of them stays on.
+
 ### `resolution`
 
 Selects the DRM mode (size + refresh rate).

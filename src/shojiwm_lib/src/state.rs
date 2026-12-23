@@ -502,6 +502,9 @@ pub struct ShojiWM {
     pub managed_window_animations: HashMap<String, BTreeMap<String, ActiveManagedWindowAnimation>>,
     pub managed_window_animation_sequence: u64,
     pub runtime_output_configs: std::collections::BTreeMap<String, RuntimeOutputConfig>,
+    /// The output kept on although the display config extends none of the connected
+    /// ones, so there is always a screen to work on. Treated as extended everywhere.
+    pub runtime_kept_output: Option<String>,
     pub runtime_process_config_generation: u64,
     pub runtime_process_supervision_enabled: bool,
     pub runtime_process_entries: BTreeMap<String, RuntimeProcessEntry>,
@@ -2031,6 +2034,7 @@ impl ShojiWM {
             managed_window_animations: Default::default(),
             managed_window_animation_sequence: 0,
             runtime_output_configs: Default::default(),
+            runtime_kept_output: None,
             runtime_process_config_generation: 0,
             runtime_process_supervision_enabled: false,
             runtime_process_entries: Default::default(),
@@ -3768,6 +3772,9 @@ impl ShojiWM {
     }
 
     fn runtime_output_mode_setting(&self, output_name: &str) -> RuntimeOutputMode {
+        if self.runtime_kept_output.as_deref() == Some(output_name) {
+            return RuntimeOutputMode::Extend;
+        }
         self.runtime_output_configs
             .get(output_name)
             .map(RuntimeOutputConfig::mode)
@@ -3901,6 +3908,8 @@ impl ShojiWM {
     }
 
     pub fn apply_runtime_display_configuration(&mut self) {
+        // Decided anew below, from what the config itself says.
+        self.runtime_kept_output = None;
         let outputs = self.runtime_connected_outputs();
         if outputs.is_empty() {
             return;
@@ -3916,14 +3925,19 @@ impl ShojiWM {
             })
             .map(|output| output.name())
             .collect::<std::collections::BTreeSet<_>>();
+        // Nobody sees a headless output, so one with a connector goes first.
         if extend_output_names.is_empty()
-            && let Some(output) = outputs.first()
+            && let Some(output) = outputs
+                .iter()
+                .find(|output| self.headless_output_index(&output.name()).is_none())
+                .or(outputs.first())
         {
             warn!(
                 output = %output.name(),
                 "runtime display config disabled every output; keeping one output extended"
             );
             extend_output_names.insert(output.name());
+            self.runtime_kept_output = Some(output.name());
         }
 
         let mut target_modes = std::collections::BTreeMap::new();
