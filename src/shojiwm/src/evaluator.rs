@@ -7590,8 +7590,8 @@ COMPOSITOR.event.onDisable((event) => {
     #[test]
     fn embedded_runtime_answers_source_picks() {
         use shojiwm_lib::source_pick::{
-            SourcePickAnswer, SourcePickKind, SourcePickOutputSnapshot, SourcePickRequestSnapshot,
-            SourcePickWindowSnapshot,
+            ScreencastMaxFps, SourcePickAnswer, SourcePickKind, SourcePickOutputSnapshot,
+            SourcePickRequestSnapshot, SourcePickWindowSnapshot,
         };
         let repository_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -7608,6 +7608,7 @@ COMPOSITOR.event.onDisable((event) => {
             r#"
 import { COMPOSITOR, Label } from "shoji_wm";
 COMPOSITOR.window.composition = () => <Label text="source pick test" />;
+COMPOSITOR.portal.screencast = { maxFps: "max" };
 const slow = `(sleep 0.5; touch '__MARKER__') | cat`;
 // A picker program: answers from the request it read on stdin.
 const picker = `read -r request; case "$request" in *'"app_id":"pick"'*'"id":"w-1"'*) echo w-1;; *) exit 3;; esac`;
@@ -7682,7 +7683,10 @@ COMPOSITOR.portal.onSourcePick(async (request, context) => {
                             "pick {id} answered twice"
                         );
                     }
-                    HostMessage::EventFilter(update) => *filter = Some(update.source_pick),
+                    HostMessage::EventFilter(update) => {
+                        assert_eq!(update.screencast_max_fps, ScreencastMaxFps::Max);
+                        *filter = Some(update.source_pick);
+                    }
                     _ => {}
                 }
             }

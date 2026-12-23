@@ -2394,6 +2394,24 @@ export type SourcePickHandler = (
 ) => SourcePickAnswer | Promise<SourcePickAnswer>;
 
 /**
+ * How often a screencast captures the screen.
+ * 画面共有・録画で画面を取り込む頻度です。
+ *
+ * - `"auto"`: the rate the app asks for (OBS asks for its own FPS setting), or
+ *   every refresh when it names none.
+ *   アプリが求めるレート（OBS なら OBS の FPS 設定）。指定がなければ毎リフレッシュ。
+ * - `"max"`: every refresh, even if the app then drops most of the frames.
+ *   毎リフレッシュ。アプリが使わないフレームも取り込みます。
+ */
+export type ScreencastMaxFps = "auto" | "max";
+
+/** `COMPOSITOR.portal.screencast`. */
+export interface ScreencastOptions {
+  /** Default `"auto"`. 既定は `"auto"` です。 */
+  maxFps?: ScreencastMaxFps;
+}
+
+/**
  * The xdg-desktop-portal backend's questions, answered by the config.
  * xdg-desktop-portal バックエンドからの問い合わせに設定側で答えます。
  */
@@ -2436,6 +2454,19 @@ export interface PortalController {
     request: SourcePickRequest,
     context?: SourcePickContext,
   ): Promise<SourcePickAnswer>;
+  /**
+   * How screencasts capture. Assign a new object to change it; a running
+   * screencast keeps the value it started with.
+   * 画面共有・録画の取り込み方です。変更するには新しいオブジェクトを代入します。
+   * すでに始まっているものは、開始時の値のまま続きます。
+   *
+   * @example
+   * ```ts
+   * COMPOSITOR.portal.screencast = { maxFps: "auto" };
+   * ```
+   */
+  get screencast(): Readonly<ScreencastOptions>;
+  set screencast(options: ScreencastOptions);
 }
 
 export type KeyBindingEventPhase = "press" | "release";

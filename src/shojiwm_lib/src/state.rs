@@ -565,6 +565,9 @@ pub struct ShojiWM {
     pub runtime_dnd_enabled: bool,
     /// The config answers screen-sharing source picks (`COMPOSITOR.portal.onSourcePick`).
     pub runtime_source_pick_enabled: bool,
+    /// `COMPOSITOR.portal.screencast`'s `maxFps`; the portal asks for it when a
+    /// screencast starts.
+    pub runtime_screencast_max_fps: crate::source_pick::ScreencastMaxFps,
     /// Source picks the config has not answered yet, by id.
     pub pending_source_picks: HashMap<u64, crate::source_pick::PendingSourcePick>,
     /// The drag in progress and the drag views the config shows.
@@ -2073,6 +2076,7 @@ impl ShojiWM {
             runtime_gesture_pinch_fingers: 0,
             runtime_dnd_enabled: false,
             runtime_source_pick_enabled: false,
+            runtime_screencast_max_fps: Default::default(),
             pending_source_picks: HashMap::new(),
             dnd: Default::default(),
             runtime_gesture_swipe: None,
@@ -4319,6 +4323,7 @@ impl ShojiWM {
     pub fn apply_runtime_event_config_update(&mut self, update: RuntimeEventConfigUpdate) {
         self.runtime_dnd_enabled = update.dnd;
         self.runtime_source_pick_enabled = update.source_pick;
+        self.runtime_screencast_max_fps = update.screencast_max_fps;
         if !update.source_pick {
             self.abandon_source_picks();
         }

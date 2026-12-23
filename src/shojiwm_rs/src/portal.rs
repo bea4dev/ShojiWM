@@ -16,8 +16,8 @@ use std::{
 
 use shojiwm_lib::runtime_api::{HostMessage, RuntimeHost};
 pub use shojiwm_lib::source_pick::{
-    SourcePickAnswer, SourcePickKind, SourcePickOutputSnapshot, SourcePickRequestSnapshot,
-    SourcePickWindowSnapshot,
+    ScreencastMaxFps, SourcePickAnswer, SourcePickKind, SourcePickOutputSnapshot,
+    SourcePickRequestSnapshot, SourcePickWindowSnapshot,
 };
 
 use crate::runtime::{self, with_registry};
@@ -41,6 +41,22 @@ impl PortalController {
             registry.pending.event_filter = true;
         });
     }
+
+    /// How screencasts capture, from the next one on.
+    pub fn set_screencast(&self, options: ScreencastOptions) {
+        with_registry(|registry| {
+            registry.screencast = options;
+            registry.pending.event_filter = true;
+        });
+    }
+}
+
+/// `COMPOSITOR.portal.set_screencast`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScreencastOptions {
+    /// How often a screencast captures. A running screencast keeps the value
+    /// it started with.
+    pub max_fps: ScreencastMaxFps,
 }
 
 /// One pick. Answer it with [`choose`](Self::choose),

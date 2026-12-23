@@ -1,8 +1,9 @@
 import { hasDndStartListeners, takeDndListenersChanged } from "./dnd";
-import { hasSourcePickHandler, takeSourcePickHandlerChanged } from "./portal";
+import { hasSourcePickHandler, screencastMaxFps, takePortalConfigChanged } from "./portal";
 import type {
   InputDeviceInfo,
   OutputInfo,
+  ScreencastMaxFps,
   WaylandLayer,
   WaylandWindow,
 } from "./types";
@@ -341,6 +342,7 @@ export interface RuntimeEventConfig {
   gestureSwipeAsync: boolean;
   dnd: boolean;
   sourcePick: boolean;
+  screencastMaxFps: ScreencastMaxFps;
 }
 
 /**
@@ -1066,8 +1068,8 @@ export function createCompositorEventController(): CompositorEventController {
     },
     takePendingEventConfig() {
       const dndChanged = takeDndListenersChanged();
-      const sourcePickChanged = takeSourcePickHandlerChanged();
-      if (!pendingEventConfig && !dndChanged && !sourcePickChanged) {
+      const portalChanged = takePortalConfigChanged();
+      if (!pendingEventConfig && !dndChanged && !portalChanged) {
         return undefined;
       }
       pendingEventConfig = false;
@@ -1078,6 +1080,7 @@ export function createCompositorEventController(): CompositorEventController {
         gestureSwipeAsync: gestureSwipeAsyncListeners.size > 0,
         dnd: hasDndStartListeners(),
         sourcePick: hasSourcePickHandler(),
+        screencastMaxFps: screencastMaxFps(),
       };
     },
   };

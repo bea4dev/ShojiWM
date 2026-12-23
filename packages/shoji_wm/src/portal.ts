@@ -2,6 +2,8 @@ import { PROCESS_CONTROLLER } from "./process";
 import type {
   CancelSignal,
   PortalController,
+  ScreencastMaxFps,
+  ScreencastOptions,
   SourcePickAnswer,
   SourcePickContext,
   SourcePickHandler,
@@ -72,7 +74,9 @@ export function createCancelController(): CancelController {
 }
 
 let handler: SourcePickHandler | undefined;
-let handlerChanged = false;
+/** Starts true: a reloaded config has to replace what the last one set. */
+let configChanged = true;
+let screencast: Readonly<ScreencastOptions> = Object.freeze({ maxFps: "auto" });
 /** Picks the handler has not answered, by id. */
 const activePicks = new Map<number, CancelController>();
 
@@ -81,10 +85,15 @@ export function hasSourcePickHandler(): boolean {
   return handler !== undefined;
 }
 
-/** @internal Whether that changed since the last event config. */
-export function takeSourcePickHandlerChanged(): boolean {
-  const changed = handlerChanged;
-  handlerChanged = false;
+/** @internal How often the portal captures for a screencast. */
+export function screencastMaxFps(): ScreencastMaxFps {
+  return screencast.maxFps ?? "auto";
+}
+
+/** @internal Whether either changed since the last event config. */
+export function takePortalConfigChanged(): boolean {
+  const changed = configChanged;
+  configChanged = false;
   return changed;
 }
 
@@ -221,13 +230,26 @@ async function runPicker(
 export const PORTAL_CONTROLLER: PortalController = {
   onSourcePick(next) {
     handler = next;
-    handlerChanged = true;
+    configChanged = true;
     return () => {
       if (handler === next) {
         handler = undefined;
-        handlerChanged = true;
+        configChanged = true;
       }
     };
   },
   runPicker,
+  get screencast() {
+    return screencast;
+  },
+  set screencast(options) {
+    const maxFps = options?.maxFps ?? "auto";
+    if (maxFps !== "auto" && maxFps !== "max") {
+      throw new TypeError(
+        `COMPOSITOR.portal.screencast: maxFps must be "auto" or "max", not ${JSON.stringify(maxFps)}`,
+      );
+    }
+    screencast = Object.freeze({ maxFps });
+    configChanged = true;
+  },
 };

@@ -1,6 +1,7 @@
 mod compositor_picker;
 mod external_picker;
 mod i18n;
+mod pacing;
 mod picker;
 mod pipewire_stream;
 mod screencast;

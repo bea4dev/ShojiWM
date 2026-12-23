@@ -39,7 +39,7 @@ use smithay::{
                 },
             },
             gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
-            utils::{CommitCounter, DamageSet, OpaqueRegions},
+            utils::{CommitCounter, DamageBag, DamageSet, OpaqueRegions},
         },
         session::{Session, libseat::LibSeatSession},
     },
@@ -3356,6 +3356,31 @@ mod window_backdrop_effect_tests {
 }
 
 #[cfg(test)]
+mod capture_mirror_tests {
+    use super::{CAPTURE_MIRROR_LINGER, capture_mirror_wanted};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_mirror_bridges_the_frames_between_two_captures() {
+        let last = Instant::now();
+        // Nobody captures.
+        assert!(!capture_mirror_wanted(false, None, last));
+        assert!(capture_mirror_wanted(true, None, last));
+        // 60 fps of 120 Hz, then 10 fps: the next capture is still expected.
+        for gap in [8, 100] {
+            let now = last + Duration::from_millis(gap);
+            assert!(capture_mirror_wanted(false, Some(last), now));
+        }
+        // The capture has ended.
+        assert!(!capture_mirror_wanted(
+            false,
+            Some(last),
+            last + CAPTURE_MIRROR_LINGER
+        ));
+    }
+}
+
+#[cfg(test)]
 mod direct_scanout_setting_tests {
     use super::{TTY_FRAME_FLAGS, with_direct_scanout_setting};
     use crate::config::RuntimeOutputConfig;
@@ -4875,6 +4900,30 @@ pub struct OutputCaptureMirror {
     size: Size<i32, Physical>,
     scale: Scale<f64>,
     transform: Transform,
+    /// Identity of the element the mirror is drawn through, and what changed
+    /// in it per render: the passes that sample the mirror redraw only that.
+    id: Id,
+    damage: DamageBag<i32, Buffer>,
+    /// When a capture last asked for the mirror.
+    last_capture_at: Instant,
+}
+
+/// How long the mirror outlives the last capture. A capture slower than the
+/// output leaves frames without one in between; dropping the mirror there
+/// would redraw the whole scene for the display and again for the next
+/// capture.
+const CAPTURE_MIRROR_LINGER: Duration = Duration::from_millis(500);
+
+/// Whether this frame goes through the capture mirror: a capture is waiting
+/// for it, or one was recent enough that the next is expected.
+fn capture_mirror_wanted(
+    capture_pending: bool,
+    last_capture_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    capture_pending
+        || last_capture_at
+            .is_some_and(|last| now.saturating_duration_since(last) < CAPTURE_MIRROR_LINGER)
 }
 
 /// `(textures, render element states)` from an output-capture mirror pass.
@@ -4889,6 +4938,7 @@ fn render_output_capture_mirror(
     output: &Output,
     elements: &[TtyRenderElements],
     clear_color: [f32; 4],
+    capture_pending: bool,
 ) -> OutputCaptureMirrorRenderResult {
     let Some(mode) = output.current_mode() else {
         return Ok(None);
@@ -4918,12 +4968,18 @@ fn render_output_capture_mirror(
             size,
             scale,
             transform,
+            id: Id::new(),
+            damage: DamageBag::new(4),
+            last_capture_at: Instant::now(),
         });
     }
 
     let Some(mirror) = mirror.as_mut() else {
         return Ok(None);
     };
+    if capture_pending {
+        mirror.last_capture_at = Instant::now();
+    }
     let mirror_logical_size: Size<i32, Logical> = (
         ((size.w as f64) / scale.x.abs().max(0.0001)).round() as i32,
         ((size.h as f64) / scale.y.abs().max(0.0001)).round() as i32,
@@ -4932,26 +4988,37 @@ fn render_output_capture_mirror(
     let mirror_src = Rectangle::<f64, Logical>::from_size((size.w as f64, size.h as f64).into());
     let mirror_render_states = {
         let mut target = renderer.bind(&mut mirror.texture)?;
-        mirror
-            .damage_tracker
-            .render_output(
-                renderer,
-                &mut target,
-                0,
-                elements,
-                Color32F::new(
-                    clear_color[0],
-                    clear_color[1],
-                    clear_color[2],
-                    clear_color[3],
-                ),
-            )?
-            .states
+        // The texture holds the previous frame, so only what changed since is
+        // redrawn, and backdrop effects keep their cached captures. That needs
+        // the mirror to see every frame: some damage is announced only once.
+        let age = if recreate { 0 } else { 1 };
+        let rendered = mirror.damage_tracker.render_output(
+            renderer,
+            &mut target,
+            age,
+            elements,
+            Color32F::new(
+                clear_color[0],
+                clear_color[1],
+                clear_color[2],
+                clear_color[3],
+            ),
+        )?;
+        if let Some(damage) = rendered.damage {
+            // The mirror is upright and unscaled: its pixels are the output's.
+            mirror.damage.add(damage.iter().map(|rect| {
+                Rectangle::new(
+                    (rect.loc.x, rect.loc.y).into(),
+                    (rect.size.w, rect.size.h).into(),
+                )
+            }));
+        }
+        rendered.states
     };
 
     let make_element = || {
-        TextureRenderElement::from_static_texture(
-            Id::new(),
+        TextureRenderElement::from_texture_with_damage(
+            mirror.id.clone(),
             renderer.context_id(),
             (0.0, 0.0),
             mirror.texture.clone(),
@@ -4961,6 +5028,7 @@ fn render_output_capture_mirror(
             Some(mirror_src),
             Some(mirror_logical_size),
             None,
+            mirror.damage.snapshot(),
             Kind::Unspecified,
         )
     };
@@ -5759,6 +5827,7 @@ fn render_surface(
         )
     };
     let mut newly_ready_initial_focus_window_ids = Vec::new();
+    let capture_waits_for_next_vblank;
     let composition_plan = state.output_composition_plan(output.name().as_str());
     let composition_all_windows = if composition_plan.selected_window_ids().is_empty() {
         Vec::new()
@@ -6337,11 +6406,19 @@ fn render_surface(
         };
         let cursor_visible = !cursor_elements.is_empty();
 
-        let use_capture_mirror = screencopy_state.has_screencopy_for_output(&output)
+        let capture_pending = screencopy_state.has_screencopy_for_output(&output)
             || crate::backend::image_copy_capture_render::has_pending_output_capture(
                 image_copy_capture_pending,
                 &output,
             );
+        let use_capture_mirror = capture_mirror_wanted(
+            capture_pending,
+            state
+                .output_capture_mirrors
+                .get(output.name().as_str())
+                .map(|mirror| mirror.last_capture_at),
+            Instant::now(),
+        );
         let mut mirrored_capture_content = None;
         let mut mirrored_display_content = None;
         let mut mirrored_render_states = None;
@@ -6355,6 +6432,7 @@ fn render_surface(
                 &output,
                 &content_for_capture,
                 state.clear_color,
+                capture_pending,
             ) {
                 Ok(Some((capture_element, display_element, render_states))) => {
                     mirrored_capture_content = Some(vec![capture_element]);
@@ -6386,15 +6464,16 @@ fn render_surface(
 
         {
             timescope::scope!("tty screencopy output");
-            crate::backend::screencopy_render::process_screencopy_queue_for_output(
-                screencopy_state,
-                loop_handle,
-                &mut *renderer,
-                &output,
-                capture_content_for_output,
-                &cursor_elements,
-                Some(frame_target),
-            );
+            capture_waits_for_next_vblank =
+                crate::backend::screencopy_render::process_screencopy_queue_for_output(
+                    screencopy_state,
+                    loop_handle,
+                    &mut *renderer,
+                    &output,
+                    capture_content_for_output,
+                    &cursor_elements,
+                    Some(frame_target),
+                );
         }
         // Phase 5b-ii: serve ext-image-copy-capture-v1 frames for this output
         // alongside the existing wlr-screencopy queue.
@@ -7472,6 +7551,12 @@ fn render_surface(
 
         captured_blink_damage
     };
+
+    // An unchanged screen is not flipped, so nothing else would bring this output
+    // back to serve the copy.
+    if capture_waits_for_next_vblank {
+        state.schedule_output_redraw(&output.name());
+    }
 
     for window_id in newly_ready_initial_focus_window_ids {
         state.apply_pending_initial_focus_for_window(&window_id);

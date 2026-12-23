@@ -369,6 +369,9 @@ pub struct RuntimeEventConfigUpdate {
     /// Screen-sharing source picks (`RuntimeEvent::SourcePick`).
     #[serde(default)]
     pub source_pick: bool,
+    /// `COMPOSITOR.portal.screencast`'s `maxFps`.
+    #[serde(default)]
+    pub screencast_max_fps: crate::source_pick::ScreencastMaxFps,
 }
 
 #[derive(Debug, Clone, Default)]

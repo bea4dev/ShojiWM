@@ -387,6 +387,10 @@ COMPOSITOR.process.once("shell", {
 COMPOSITOR.portal.onSourcePick((request, context) =>
   COMPOSITOR.portal.runPicker(`${SHELL} pick-source`, request, context),
 );
+// How often a screencast captures. "auto" follows the app: OBS set to 60 fps
+// costs 60 captures a second, not one per refresh. "max" captures every
+// refresh. The next screencast to start picks up a change.
+COMPOSITOR.portal.screencast = { maxFps: "auto" };
 // cliphist clipboard history watchers. Text and image need separate watchers;
 // run as services so they are restarted if they ever exit.
 COMPOSITOR.process.service("cliphist-text", {

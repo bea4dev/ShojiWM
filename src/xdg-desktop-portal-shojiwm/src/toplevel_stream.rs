@@ -37,8 +37,10 @@ use pw::spa::support::system::IoFlags;
 use pw::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, Rectangle};
 use spa::sys as spa_sys;
 
+use crate::pacing::{FramePacer, MaxFps, WakeTimer, monotonic_now, wanted_interval};
 use crate::pipewire_stream::{
-    build_header_meta_param, fill_header_meta, parse_pipewire_max_framerate,
+    build_header_meta_param, fill_header_meta, parse_pipewire_framerate,
+    parse_pipewire_max_framerate,
 };
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
@@ -73,6 +75,8 @@ pub enum CaptureSourceSpec {
 pub struct StreamSpec {
     pub source: CaptureSourceSpec,
     pub framerate: u32,
+    /// Whether to capture no more often than the consumer asks for.
+    pub max_fps: MaxFps,
     /// Whether to advertise `paint_cursors` on the session. For output
     /// sources the compositor composites the cursor; for toplevel captures
     /// it doesn't yet — see `image_copy_capture_render.rs`.
@@ -182,6 +186,12 @@ struct AppState {
     /// in `spare_buffer` and recaptured).
     frame_interval: Option<std::time::Duration>,
     last_queue_at: Option<std::time::Instant>,
+    /// Spaces the capture requests out to the consumer's rate
+    /// ([`MaxFps::Auto`]). `None` requests the next frame as soon as one
+    /// arrives, and drops the early ones.
+    pacer: Option<FramePacer>,
+    /// Wakes the loop when the next request may go out.
+    capture_timer: WakeTimer,
     /// A dequeued-but-unqueued pw_buffer held back by the framerate
     /// throttle; the next kick reuses it instead of dequeuing another slot.
     spare_buffer: Option<usize>,
@@ -257,6 +267,7 @@ fn run(
     let qh = event_queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
 
+    let capture_timer = WakeTimer::new()?;
     let mut state = AppState {
         spec: spec.clone(),
         conn: Some(conn.clone()),
@@ -288,6 +299,8 @@ fn run(
         renegotiating: false,
         frame_interval: None,
         last_queue_at: None,
+        pacer: None,
+        capture_timer: capture_timer.clone(),
         spare_buffer: None,
         frame_sequence: 0,
         dying: false,
@@ -456,6 +469,17 @@ fn run(
         &mut params,
     )?;
     tracing::info!("toplevel screencast: PW stream connected (DRIVER | ALLOC_BUFFERS)");
+
+    let s_for_timer = state_rc.clone();
+    let _capture_timer = mainloop
+        .loop_()
+        .add_io(capture_timer, IoFlags::IN, move |timer| {
+            timer.acknowledge();
+            let mut state = s_for_timer.borrow_mut();
+            if state.pending_frame.is_none() {
+                state.kick_capture();
+            }
+        });
 
     // Attach wayland fd to the PW main loop.
     let wl_fd = conn.as_fd().try_clone_to_owned()?;
@@ -841,11 +865,23 @@ impl AppState {
             );
             self.renegotiating = true;
         }
-        self.frame_interval = parse_pipewire_max_framerate(param)
-            .filter(|framerate| framerate.num > 0 && framerate.denom > 0)
-            .map(|framerate| {
-                std::time::Duration::from_secs_f64(framerate.denom as f64 / framerate.num as f64)
-            });
+        let framerate = parse_pipewire_framerate(param);
+        let max_framerate = parse_pipewire_max_framerate(param);
+        self.frame_interval = wanted_interval(None, max_framerate);
+        let interval = match self.spec.max_fps {
+            MaxFps::Auto => wanted_interval(framerate, max_framerate),
+            MaxFps::Max => None,
+        };
+        // A resized window negotiates again at the same rate; keep the pace.
+        if interval != self.pacer.as_ref().map(FramePacer::interval) {
+            self.pacer = interval.map(FramePacer::without_vblank);
+        }
+        tracing::info!(
+            ?framerate,
+            ?max_framerate,
+            max_fps = ?self.spec.max_fps,
+            "toplevel: framerate negotiated"
+        );
     }
 
     fn on_add_buffer(&mut self, _stream: &pw::stream::Stream, buffer: *mut pw::sys::pw_buffer) {
@@ -981,6 +1017,13 @@ impl AppState {
         let Some(stream) = self.stream.clone() else {
             return;
         };
+        let now = monotonic_now();
+        if let Some(due) = self.pacer.as_ref().map(FramePacer::due)
+            && due > now
+        {
+            self.capture_timer.arm(due);
+            return;
+        }
         // Reuse a throttle-held buffer if one exists, else dequeue a fresh
         // PW buffer.
         let pw_buf = match self.spare_buffer.take() {
@@ -989,9 +1032,11 @@ impl AppState {
         };
         if pw_buf.is_null() {
             // Consumer hasn't returned a buffer yet. Same situation as the
-            // output path: small backoff and let the natural cycle re-kick.
+            // output path: back off a little and try again. No frame is in
+            // flight whose `ready` would do that.
             tracing::debug!("kick_capture: dequeue_raw_buffer returned null");
-            thread::sleep(std::time::Duration::from_millis(2));
+            self.capture_timer
+                .arm(now + std::time::Duration::from_millis(2));
             return;
         }
         let key = pw_buf as usize;
@@ -1003,6 +1048,9 @@ impl AppState {
         let frame = session.create_frame(&self.qh, ());
         frame.attach_buffer(&slot.wl_buffer);
         frame.capture();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.requested(now);
+        }
         self.pending_frame = Some(PendingFrame {
             frame,
             pw_buffer: key,
@@ -1034,8 +1082,12 @@ impl AppState {
         // Compare against 3/4 of the interval, not the full interval: when
         // the negotiated rate equals the capture rate, scheduling jitter
         // would otherwise flag ~every frame as early and halve the throughput.
+        // A paced stream needs none of this, and a frame that makes up for a late
+        // one has to go through.
         let throttled = match (self.frame_interval, self.last_queue_at) {
-            (Some(interval), Some(last_queue_at)) => last_queue_at.elapsed() < interval * 3 / 4,
+            (Some(interval), Some(last_queue_at)) if self.pacer.is_none() => {
+                last_queue_at.elapsed() < interval * 3 / 4
+            }
             _ => false,
         };
         if let Some(stream) = self.stream.clone()

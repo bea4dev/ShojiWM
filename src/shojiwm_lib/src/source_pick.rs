@@ -31,6 +31,28 @@ pub enum SourcePickKind {
     Screenshot,
 }
 
+/// How often the portal captures for a screencast
+/// (`COMPOSITOR.portal.screencast`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreencastMaxFps {
+    /// The rate the app asks for, or every refresh if it names none.
+    #[default]
+    Auto,
+    /// Every refresh of the output.
+    Max,
+}
+
+impl ScreencastMaxFps {
+    /// As the control socket's `screencast-max-fps` answers.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Max => "max",
+        }
+    }
+}
+
 /// An output the portal offers, as the portal sends it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PortalPickOutput {

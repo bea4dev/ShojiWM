@@ -80,6 +80,27 @@ The default config asks shoji-bar-4 this way (`shoji-bar-4 pick-source`).
 [Processes & Environment](./processes-and-env.md)) does the same for any
 command when more control is needed.
 
+## Capture rate
+
+```ts
+COMPOSITOR.portal.screencast = { maxFps: 'auto' };
+```
+
+| `maxFps` | Captures |
+| --- | --- |
+| `"auto"` (default) | at the rate the app asks for, or every refresh if it names none |
+| `"max"` | every refresh of the output |
+
+Every captured frame costs the GPU a full-size copy, whether or not the app uses
+it. With `"auto"`, OBS set to 60 fps on a 120 Hz monitor costs 60 of them a
+second instead of 120. OBS then has no newer frame to choose from when its clock
+and the monitor's drift apart; if a recording looks uneven, compare it with
+`"max"`.
+
+The value is read when a screencast starts: after a change, reload the config
+and start the capture again. An app that reads its frame rate only once, as OBS
+does, also has to start the capture again after its own setting changes.
+
 ## In a Rust config
 
 ```rust
@@ -96,3 +117,11 @@ COMPOSITOR.portal.on_source_pick(|pick| {
 right away or later, from any thread. Dropped unanswered, it is left to the
 portal. `pick.on_withdrawn(...)` runs when the app gives up, and
 `pick.picker_json()` gives the request for a `SHOJIWM_PORTAL_PICKER` program.
+
+The capture rate is set with `set_screencast`:
+
+```rust
+COMPOSITOR.portal.set_screencast(ScreencastOptions {
+    max_fps: ScreencastMaxFps::Auto,
+});
+```

@@ -21,6 +21,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
 
+use crate::pacing::MaxFps;
 use crate::sources::{SourceInfo, SourceKind};
 
 /// What the source is for.
@@ -75,20 +76,34 @@ pub async fn available() -> bool {
     available_at(socket_path()).await
 }
 
-async fn available_at(path: Option<PathBuf>) -> bool {
-    let Some(stream) = connect(path).await else {
-        return false;
-    };
-    let (reader, mut writer) = stream.into_split();
-    if writer.write_all(b"source-picker\n").await.is_err() {
-        return false;
+/// `COMPOSITOR.portal.screencast`'s `maxFps`. Asked for every screencast, so a
+/// reloaded config applies to the next one. Without an answer (another or an
+/// older compositor) it is the default.
+pub async fn screencast_max_fps() -> MaxFps {
+    screencast_max_fps_at(socket_path()).await
+}
+
+async fn screencast_max_fps_at(path: Option<PathBuf>) -> MaxFps {
+    match ask(path, b"screencast-max-fps\n").await.as_deref() {
+        Some("max-fps max") => MaxFps::Max,
+        _ => MaxFps::Auto,
     }
+}
+
+async fn available_at(path: Option<PathBuf>) -> bool {
+    ask(path, b"source-picker\n").await.as_deref() == Some("ok")
+}
+
+/// The compositor's one-line answer to `question`, if it gives one soon.
+async fn ask(path: Option<PathBuf>, question: &[u8]) -> Option<String> {
+    let (reader, mut writer) = connect(path).await?.into_split();
+    writer.write_all(question).await.ok()?;
     let mut line = String::new();
     let mut reader = BufReader::new(reader);
     let read = reader.read_line(&mut line);
     match tokio::time::timeout(std::time::Duration::from_secs(2), read).await {
-        Ok(Ok(_)) => line.trim() == "ok",
-        _ => false,
+        Ok(Ok(_)) => Some(line.trim().to_string()),
+        _ => None,
     }
 }
 
@@ -241,7 +256,7 @@ mod tests {
     /// the portal hangs up.
     fn fake_compositor(
         name: &str,
-        answer: fn(&str) -> Option<String>,
+        answer: impl Fn(&str) -> Option<String> + Copy + Send + 'static,
     ) -> (PathBuf, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let dir = std::env::temp_dir().join(format!(
             "shojiwm-portal-compositor-{}-{name}",
@@ -353,6 +368,21 @@ mod tests {
             .await,
             CompositorPick::Unhandled
         ));
+    }
+
+    #[tokio::test]
+    async fn the_config_sets_how_often_screencasts_capture() {
+        for (name, answer, expected) in [
+            ("fps-max", "max-fps max", MaxFps::Max),
+            ("fps-auto", "max-fps auto", MaxFps::Auto),
+            // An older compositor.
+            ("fps-old", "error: unknown command", MaxFps::Auto),
+        ] {
+            let (path, mut seen) = fake_compositor(name, move |_| Some(answer.into()));
+            assert_eq!(screencast_max_fps_at(Some(path)).await, expected, "{name}");
+            assert_eq!(seen.recv().await.unwrap(), "screencast-max-fps\n");
+        }
+        assert_eq!(screencast_max_fps_at(None).await, MaxFps::Auto);
     }
 
     #[tokio::test]

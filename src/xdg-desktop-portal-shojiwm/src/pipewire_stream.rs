@@ -115,12 +115,18 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
+use crate::pacing::{FramePacer, MaxFps, WakeTimer, monotonic_now, wanted_interval};
+
 #[derive(Debug, Clone)]
 pub struct StreamSpec {
     pub output_name: String,
     pub width: u32,
     pub height: u32,
     pub framerate: u32,
+    /// The output's exact refresh interval.
+    pub refresh: std::time::Duration,
+    /// Whether to capture no more often than the consumer asks for.
+    pub max_fps: MaxFps,
     /// Whether to render the cursor into the captured output. Translates to
     /// `overlay_cursor=1` on wlr-screencopy's `capture_output`.
     pub cursor_visible: bool,
@@ -228,10 +234,19 @@ struct AppState {
     renegotiating: bool,
     /// Frame interval derived from the negotiated `maxFramerate`. `None`
     /// until a format with a usable framerate is negotiated; frames are then
-    /// queued no faster than this, matching KWin. Capture still runs at
-    /// vblank pace — early frames are held in `spare_buffers` and recopied
-    /// rather than queued.
+    /// queued no faster than this, matching KWin. Without a `pacer`, capture
+    /// still runs at vblank pace — early frames are held in `spare_buffers`
+    /// and recopied rather than queued.
     frame_interval: Option<std::time::Duration>,
+    /// Spaces the capture requests out when the consumer wants fewer frames
+    /// than the output shows ([`MaxFps::Auto`]). `None` captures every refresh.
+    pacer: Option<FramePacer>,
+    /// Wakes the loop when the pacer's next request is due.
+    capture_timer: WakeTimer,
+    /// The compositor has seen two captures queued at once. It hands frames
+    /// out at their vblank only to a client that does that, and the pacer
+    /// needs those timestamps; afterwards it usually has one in flight.
+    pipelined: bool,
     /// Compositor timestamp (`ready` tv) of the last queued frame. The
     /// throttle compares frame timestamps, not arrival times: the compositor
     /// sends `ready` at the vblank a frame is shown on, but a late frame is
@@ -334,6 +349,8 @@ fn run(
     let qh = event_queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
 
+    let capture_timer = WakeTimer::new()?;
+
     // Stub AppState for the bootstrap roundtrips.
     let mut state = AppState {
         spec: spec.clone(),
@@ -363,6 +380,9 @@ fn run(
         is_streaming: false,
         renegotiating: false,
         frame_interval: None,
+        pacer: None,
+        capture_timer: capture_timer.clone(),
+        pipelined: false,
         last_queued_timestamp: None,
         frames_throttled: 0,
         frames_no_buffer: 0,
@@ -525,6 +545,14 @@ fn run(
         let _ = conn_for_io.flush();
     });
     tracing::info!("wayland fd attached to PW loop");
+
+    let s_for_timer = state_rc.clone();
+    let _capture_timer = mainloop
+        .loop_()
+        .add_io(capture_timer, IoFlags::IN, move |timer| {
+            timer.acknowledge();
+            s_for_timer.borrow_mut().kick_capture();
+        });
 
     // Make sure any pending wayland requests (the registry bind etc.) hit the
     // wire before mainloop starts blocking on its own poll.
@@ -817,11 +845,32 @@ impl AppState {
             );
             self.renegotiating = true;
         }
-        self.frame_interval = parse_pipewire_max_framerate(param)
-            .filter(|framerate| framerate.num > 0 && framerate.denom > 0)
-            .map(|framerate| {
-                std::time::Duration::from_secs_f64(framerate.denom as f64 / framerate.num as f64)
-            });
+        let framerate = parse_pipewire_framerate(param);
+        let max_framerate = parse_pipewire_max_framerate(param);
+        self.frame_interval = wanted_interval(None, max_framerate);
+        let pacer = match self.spec.max_fps {
+            MaxFps::Auto => wanted_interval(framerate, max_framerate)
+                .and_then(|interval| FramePacer::new(interval, self.spec.refresh)),
+            MaxFps::Max => None,
+        };
+        let paced_fps = |pacer: &Option<FramePacer>| {
+            pacer
+                .as_ref()
+                .map(|pacer| 1.0 / pacer.interval().as_secs_f64())
+        };
+        // The format is negotiated in two rounds; keep a pacer that is
+        // already running.
+        if paced_fps(&pacer) != paced_fps(&self.pacer) {
+            self.pacer = pacer;
+        }
+        tracing::info!(
+            ?framerate,
+            ?max_framerate,
+            max_fps = ?self.spec.max_fps,
+            capture_fps = paced_fps(&self.pacer)
+                .unwrap_or_else(|| 1.0 / self.spec.refresh.as_secs_f64()),
+            "screencast: framerate negotiated"
+        );
         let Some(modifier_param) = parse_pipewire_modifier_param(param) else {
             // A format WITHOUT a modifier property means the consumer wants
             // mappable memory, not DMA-BUF. OBS does this after a failed
@@ -892,7 +941,7 @@ impl AppState {
 
     fn choose_working_dmabuf_modifier(&self, modifiers: &[DrmModifier]) -> Option<DrmModifier> {
         let gbm = self.gbm.as_ref()?;
-        for modifier in modifiers {
+        for modifier in &modifiers_by_preference(modifiers) {
             if create_screencast_bo(gbm, self.spec.width, self.spec.height, *modifier)
                 .ok()
                 .flatten()
@@ -1209,7 +1258,8 @@ impl AppState {
         });
     }
 
-    /// Issue capture_output requests until `FRAMES_IN_FLIGHT` are outstanding.
+    /// Issue capture_output requests: until `FRAMES_IN_FLIGHT` are outstanding,
+    /// or, with a pacer, those that are due.
     fn kick_capture(&mut self) {
         if self.dying {
             return;
@@ -1237,6 +1287,17 @@ impl AppState {
         };
         let overlay_cursor = if self.spec.cursor_visible { 1 } else { 0 };
         while self.pending_frames.len() < FRAMES_IN_FLIGHT {
+            if let Some(pacer) = self.pacer.as_mut()
+                && (self.pipelined || self.pending_frames.len() > 1)
+            {
+                let now = monotonic_now();
+                let due = pacer.due();
+                if due > now {
+                    self.capture_timer.arm(due);
+                    break;
+                }
+                pacer.requested(now);
+            }
             let frame = manager.capture_output(overlay_cursor, output, &self.qh, ());
             self.pending_frames.push(PendingFrame {
                 frame,
@@ -1285,7 +1346,11 @@ impl AppState {
             if let Some(p) = self.take_pending(frame) {
                 p.frame.destroy();
             }
-            thread::sleep(std::time::Duration::from_millis(2));
+            if let Some(pacer) = self.pacer.as_mut() {
+                pacer.retry(monotonic_now());
+            } else {
+                thread::sleep(std::time::Duration::from_millis(2));
+            }
             self.kick_capture();
             return;
         }
@@ -1307,6 +1372,12 @@ impl AppState {
         };
         pending.frame.copy(&slot.wl_buffer);
         pending.pw_buffer = key;
+        let copies = self
+            .pending_frames
+            .iter()
+            .filter(|pending| pending.pw_buffer != 0)
+            .count();
+        self.pipelined |= copies > 1;
     }
 
     fn on_frame_ready(&mut self, frame: &ZwlrScreencopyFrameV1, timestamp: std::time::Duration) {
@@ -1317,6 +1388,9 @@ impl AppState {
             return;
         };
         pending.frame.destroy();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.saw_vblank(timestamp);
+        }
 
         // Set the chunk size on the dequeued PW buffer so the consumer reads
         // the right amount, then queue it. Re-check that the buffer still
@@ -1336,11 +1410,13 @@ impl AppState {
         // A consumer that takes the output's full refresh rate needs no
         // throttle at all; applying it anyway drops real frames whenever a
         // late frame's timestamp sits off the vblank grid.
+        // Nor does a paced stream: its captures are spaced out already, and one
+        // that landed a refresh early is followed by one on schedule.
         let native_interval =
             std::time::Duration::from_secs_f64(1.0 / f64::from(self.spec.framerate.max(1)));
         let throttled = match (self.frame_interval, self.last_queued_timestamp) {
             (Some(interval), Some(last_queued_timestamp))
-                if interval > native_interval * 11 / 10 =>
+                if self.pacer.is_none() && interval > native_interval * 11 / 10 =>
             {
                 timestamp.saturating_sub(last_queued_timestamp) < interval * 3 / 4
             }
@@ -1439,6 +1515,20 @@ impl AppState {
         thread::sleep(std::time::Duration::from_millis(50));
         self.kick_capture();
     }
+}
+
+/// The modifiers to try, best first. Tiled layouts cost an Intel GPU about a
+/// third of what LINEAR does to render into, and less to sample; every one
+/// listed is one the consumer said it can import. An implicit modifier comes
+/// last: only the driver knows what it stands for.
+fn modifiers_by_preference(modifiers: &[DrmModifier]) -> Vec<DrmModifier> {
+    let mut modifiers = modifiers.to_vec();
+    modifiers.sort_by_key(|modifier| match modifier {
+        DrmModifier::Invalid => 2,
+        DrmModifier::Linear => 1,
+        _ => 0,
+    });
+    modifiers
 }
 
 fn create_screencast_bo(
@@ -1709,7 +1799,19 @@ fn build_video_format_param(
         ),
         Property::new(
             spa_sys::SPA_FORMAT_VIDEO_framerate,
-            Value::Fraction(Fraction { num: 0, denom: 1 }),
+            match spec.max_fps {
+                // A range lets the consumer's own preference through, which is
+                // what the pacer goes by.
+                MaxFps::Auto => Value::Choice(ChoiceValue::Fraction(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: max_framerate,
+                        min: Fraction { num: 0, denom: 1 },
+                        max: max_framerate,
+                    },
+                ))),
+                MaxFps::Max => Value::Fraction(Fraction { num: 0, denom: 1 }),
+            },
         ),
         Property::new(
             spa_sys::SPA_FORMAT_VIDEO_maxFramerate,
@@ -1910,8 +2012,17 @@ pub(crate) unsafe fn fill_header_meta(pw_buf: *mut pw::sys::pw_buffer, seq: u64)
 
 /// Extract the fixated `maxFramerate` from a negotiated Format param.
 pub(crate) fn parse_pipewire_max_framerate(param: &Pod) -> Option<Fraction> {
+    parse_pipewire_fraction(param, spa_sys::SPA_FORMAT_VIDEO_maxFramerate)
+}
+
+/// Extract the fixated `framerate`: the consumer's preferred rate, or `0/1`.
+pub(crate) fn parse_pipewire_framerate(param: &Pod) -> Option<Fraction> {
+    parse_pipewire_fraction(param, spa_sys::SPA_FORMAT_VIDEO_framerate)
+}
+
+fn parse_pipewire_fraction(param: &Pod, key: u32) -> Option<Fraction> {
     let obj = param.as_object().ok()?;
-    let prop = obj.find_prop(Id(spa_sys::SPA_FORMAT_VIDEO_maxFramerate))?;
+    let prop = obj.find_prop(Id(key))?;
     let ptr = NonNull::new(prop.value().as_raw_ptr())?;
     let value: Value = unsafe { PodDeserializer::deserialize_ptr(ptr).ok()? };
     match value {
@@ -1924,5 +2035,49 @@ pub(crate) fn parse_pipewire_max_framerate(param: &Pod) -> Option<Fraction> {
             | ChoiceEnum::Flags { default, .. } => Some(default),
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(max_fps: MaxFps) -> StreamSpec {
+        StreamSpec {
+            output_name: "DP-1".into(),
+            width: 3840,
+            height: 2160,
+            framerate: 120,
+            refresh: std::time::Duration::from_secs_f64(1.0 / 120.0),
+            max_fps,
+            cursor_visible: true,
+        }
+    }
+
+    #[test]
+    fn tiled_modifiers_are_tried_before_linear() {
+        let x_tiled = DrmModifier::I915_x_tiled;
+        let y_tiled = DrmModifier::I915_y_tiled;
+        assert_eq!(
+            modifiers_by_preference(&[DrmModifier::Invalid, DrmModifier::Linear, x_tiled, y_tiled]),
+            [x_tiled, y_tiled, DrmModifier::Linear, DrmModifier::Invalid]
+        );
+        assert_eq!(
+            modifiers_by_preference(&[DrmModifier::Linear]),
+            [DrmModifier::Linear]
+        );
+    }
+
+    #[test]
+    fn only_auto_lets_the_consumer_name_a_framerate() {
+        let framerate = |max_fps| {
+            let bytes = build_video_format_param(&spec(max_fps), None).unwrap();
+            let pod = Pod::from_bytes(&bytes).unwrap();
+            let max = parse_pipewire_max_framerate(pod).map(|rate| (rate.num, rate.denom));
+            assert_eq!(max, Some((120, 1)));
+            parse_pipewire_framerate(pod).map(|rate| (rate.num, rate.denom))
+        };
+        assert_eq!(framerate(MaxFps::Auto), Some((120, 1)));
+        assert_eq!(framerate(MaxFps::Max), Some((0, 1)));
     }
 }

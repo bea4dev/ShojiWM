@@ -130,8 +130,8 @@ pub mod prelude {
         },
         overlay::{Overlay, OverlayHandle, OverlayPlacement, snapshot_source},
         portal::{
-            SourcePick, SourcePickKind, SourcePickOutputSnapshot, SourcePickRequestSnapshot,
-            SourcePickWindowSnapshot,
+            ScreencastMaxFps, ScreencastOptions, SourcePick, SourcePickKind,
+            SourcePickOutputSnapshot, SourcePickRequestSnapshot, SourcePickWindowSnapshot,
         },
         power::{
             LogindLidActions, PowerAction, PowerStateSnapshot, PowerTakeOverOptions, ResumeSnapshot,

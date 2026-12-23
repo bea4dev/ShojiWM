@@ -28,6 +28,8 @@
 //! server -> client   "ok\n" | "error: <message>\n"
 //! client -> server   "pick-source <json>\n"       a PortalPickRequest
 //! server -> client   "source <id>\n" | "cancelled\n" | "unhandled\n" | "error: <message>\n"
+//! client -> server   "screencast-max-fps\n"       `COMPOSITOR.portal.screencast`
+//! server -> client   "max-fps auto\n" | "max-fps max\n"
 //! ```
 //!
 //! A pick is answered whenever the user has chosen, so it has a thread of its
@@ -68,6 +70,9 @@ pub enum Command {
     },
     /// `ok` if the config answers source picks (`COMPOSITOR.portal.onSourcePick`).
     SourcePicker,
+    /// `max-fps <value>`: how often a screencast captures
+    /// (`COMPOSITOR.portal.screencast`).
+    ScreencastMaxFps,
 }
 
 /// What a connection asks for.
@@ -98,6 +103,7 @@ impl Command {
             Self::Key { chord, hold_ms: 0 } => format!("key {chord}"),
             Self::Key { chord, hold_ms } => format!("key {chord} {hold_ms}"),
             Self::SourcePicker => "source-picker".into(),
+            Self::ScreencastMaxFps => "screencast-max-fps".into(),
         }
     }
 
@@ -107,6 +113,7 @@ impl Command {
             "quit" => Some(Self::Quit),
             "reload" => Some(Self::Reload),
             "source-picker" => Some(Self::SourcePicker),
+            "screencast-max-fps" => Some(Self::ScreencastMaxFps),
             _ => {
                 let mut words = line.strip_prefix("key ")?.split_whitespace();
                 let chord = words.next()?.to_string();
@@ -130,7 +137,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const PICK_POLL: Duration = Duration::from_millis(100);
 
 enum Request {
-    Command(Command, mpsc::Sender<Result<(), String>>),
+    /// The reply is the line the client gets.
+    Command(Command, mpsc::Sender<Result<String, String>>),
     PickSource {
         id: u64,
         request: crate::source_pick::PortalPickRequest,
@@ -191,20 +199,26 @@ pub fn start(
                 let result = match command {
                     Command::Quit => {
                         state.shutdown();
-                        Ok(())
+                        Ok("ok".into())
                     }
                     Command::Reload => {
                         state.reload_decoration_runtime();
-                        Ok(())
+                        Ok("ok".into())
                     }
-                    Command::Key { chord, hold_ms } => state.inject_key_chord(&chord, hold_ms),
+                    Command::Key { chord, hold_ms } => state
+                        .inject_key_chord(&chord, hold_ms)
+                        .map(|()| "ok".into()),
                     Command::SourcePicker => {
                         if state.runtime_source_pick_enabled {
-                            Ok(())
+                            Ok("ok".into())
                         } else {
                             Err("the config does not pick sources".into())
                         }
                     }
+                    Command::ScreencastMaxFps => Ok(format!(
+                        "max-fps {}",
+                        state.runtime_screencast_max_fps.as_str()
+                    )),
                 };
                 let _ = reply.send(result);
             }
@@ -249,7 +263,7 @@ fn serve(listener: UnixListener, sender: Sender<Request>) {
                     return;
                 }
                 match reply_receiver.recv_timeout(REPLY_TIMEOUT) {
-                    Ok(Ok(())) => "ok".to_string(),
+                    Ok(Ok(answer)) => answer,
                     Ok(Err(error)) => format!("error: {error}"),
                     Err(_) => "error: the compositor did not run the command".to_string(),
                 }
@@ -387,6 +401,7 @@ mod tests {
                 hold_ms: 800,
             },
             Command::SourcePicker,
+            Command::ScreencastMaxFps,
         ] {
             assert_eq!(
                 Command::parse(&format!("{}\n", command.to_line())),

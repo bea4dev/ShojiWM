@@ -54,6 +54,13 @@ fn setup() {
         });
 }
 
+fn every_refresh() {
+    no_handler();
+    COMPOSITOR.portal.set_screencast(ScreencastOptions {
+        max_fps: ScreencastMaxFps::Max,
+    });
+}
+
 fn no_handler() {
     COMPOSITOR
         .window
@@ -171,4 +178,19 @@ fn without_a_handler_the_portal_picks_on_its_own() {
     assert!(!session.state.runtime_source_pick_enabled);
     let answers = ask(&mut session, 1, request("window", "whatever"));
     assert_eq!(answers.try_recv(), Ok(SourcePickAnswer::Unhandled));
+}
+
+#[test]
+fn the_config_sets_how_often_screencasts_capture() {
+    let session = common::Session::new(no_handler);
+    assert_eq!(
+        session.state.runtime_screencast_max_fps,
+        ScreencastMaxFps::Auto
+    );
+    drop(session);
+    let session = common::Session::new(every_refresh);
+    assert_eq!(
+        session.state.runtime_screencast_max_fps,
+        ScreencastMaxFps::Max
+    );
 }

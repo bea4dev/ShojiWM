@@ -182,6 +182,8 @@ pub(crate) struct Registry {
     pub clear_color: Option<[f32; 4]>,
     /// `COMPOSITOR.portal.on_source_pick`.
     pub source_pick_handler: Option<Rc<dyn Fn(crate::portal::SourcePick)>>,
+    /// `COMPOSITOR.portal.set_screencast`.
+    pub screencast: crate::portal::ScreencastOptions,
     /// Picks not withdrawn yet: their flag and `on_withdrawn` listeners.
     pub source_pick_withdrawals: HashMap<
         u64,
@@ -492,6 +494,7 @@ pub(crate) fn publish_pending() {
                     gesture_pinch_async: !listeners.gesture_pinch_async.is_empty(),
                     dnd: !listeners.dnd_start.is_empty(),
                     source_pick: registry.source_pick_handler.is_some(),
+                    screencast_max_fps: registry.screencast.max_fps,
                 },
             ));
         }

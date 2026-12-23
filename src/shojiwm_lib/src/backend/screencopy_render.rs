@@ -37,6 +37,10 @@ use crate::state::ShojiWM;
 /// content only when the client requested `overlay_cursor=1`. That gives us
 /// HIDDEN vs EMBEDDED cursor modes for output captures, since our compositor's
 /// normal render path always includes the cursor.
+///
+/// Returns whether a copy was left queued because its client already has the
+/// frame for `present_at`: it needs another render even if nothing changes on
+/// screen until then.
 pub fn process_screencopy_queue_for_output<E: RenderElement<GlesRenderer>>(
     screencopy_state: &mut ScreencopyManagerState,
     loop_handle: &LoopHandle<'_, ShojiWM>,
@@ -45,12 +49,13 @@ pub fn process_screencopy_queue_for_output<E: RenderElement<GlesRenderer>>(
     content_elements: &[E],
     cursor_elements: &[E],
     present_at: Option<std::time::Duration>,
-) {
+) -> bool {
     timescope::scope!("screencopy queue output");
     let profile = crate::env_flag!("SHOJI_SCREENCOPY_PROFILE");
     let entry_at = std::time::Instant::now();
     let mut processed = 0usize;
     let mut waited = 0usize;
+    let mut left_for_next_vblank = false;
     let output_name = output.name();
 
     screencopy_state.with_queues_mut(|queue| {
@@ -70,6 +75,10 @@ pub fn process_screencopy_queue_for_output<E: RenderElement<GlesRenderer>>(
                         "motion trace: screencopy skipped, vblank already served"
                     );
                 }
+                left_for_next_vblank |= queue
+                    .split()
+                    .1
+                    .is_some_and(|screencopy| screencopy.output() == output);
                 return;
             }
             let queue_output = queue.last_output.clone();
@@ -201,6 +210,7 @@ pub fn process_screencopy_queue_for_output<E: RenderElement<GlesRenderer>>(
             "screencopy: queue drain done"
         );
     }
+    left_for_next_vblank
 }
 
 /// `(sync point, damage regions)` produced by a screencopy render pass.
@@ -249,10 +259,9 @@ fn render_for_screencopy<E: RenderElement<GlesRenderer>>(
     let (damages, _) = damage_tracker
         .damage_output(1, &relocated_elements)
         .map_err(|e| format!("damage_output error: {e:?}"))?;
-    let damages = damages.cloned();
-    if screencopy.with_damage() && damages.is_none() {
+    let Some(damages) = damages_to_send(damages.cloned(), screencopy.with_damage()) else {
         return Ok((None, None));
-    }
+    };
 
     let sync = match screencopy.buffer() {
         ScreencopyBuffer::Dmabuf(dmabuf) => {
@@ -279,7 +288,20 @@ fn render_for_screencopy<E: RenderElement<GlesRenderer>>(
         }
     };
 
-    Ok((sync, damages))
+    Ok((sync, Some(damages)))
+}
+
+/// What a copy reports as changed, or `None` if it has to wait for a change:
+/// only `copy_with_damage` does, a plain `copy` takes the screen as it is.
+fn damages_to_send(
+    damages: Option<Vec<Rectangle<i32, Physical>>>,
+    with_damage: bool,
+) -> Option<Vec<Rectangle<i32, Physical>>> {
+    if with_damage {
+        damages
+    } else {
+        Some(damages.unwrap_or_default())
+    }
 }
 
 fn render_to_dmabuf(
@@ -362,6 +384,19 @@ unsafe fn copy_frame_to_shm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_copy_with_damage_waits_for_a_change() {
+        let changed = vec![Rectangle::from_size((4, 4).into())];
+        assert_eq!(damages_to_send(None, true), None);
+        assert_eq!(damages_to_send(None, false), Some(Vec::new()));
+        for with_damage in [true, false] {
+            assert_eq!(
+                damages_to_send(Some(changed.clone()), with_damage),
+                Some(changed.clone())
+            );
+        }
+    }
 
     #[test]
     fn shm_copy_leaves_bytes_outside_buffer_untouched() {

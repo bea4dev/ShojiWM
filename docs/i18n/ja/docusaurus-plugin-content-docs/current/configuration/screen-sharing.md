@@ -78,6 +78,26 @@ COMPOSITOR.portal.onSourcePick((request, context) =>
 細かく制御したいときは、`COMPOSITOR.process.run`
 （[プロセスと環境変数](./processes-and-env.md)を参照）で任意のコマンドに同じことができます。
 
+## 取り込みの頻度
+
+```ts
+COMPOSITOR.portal.screencast = { maxFps: 'auto' };
+```
+
+| `maxFps` | 取り込む頻度 |
+| --- | --- |
+| `"auto"`（既定） | アプリが求めるレート。指定がなければ毎リフレッシュ |
+| `"max"` | 出力の毎リフレッシュ |
+
+取り込んだフレームは、アプリが使うかどうかにかかわらず、GPU で全画面のコピーが
+1回かかります。`"auto"` なら、120 Hz のモニターで 60 fps に設定した OBS のコピーは
+毎秒 120 回ではなく 60 回です。その分、OBS とモニターの時計がずれたときに選べる
+新しいフレームはなくなります。録画が不規則に見えるときは `"max"` と比べてください。
+
+値は画面共有や録画の開始時に読まれます。変更したら設定を再読み込みし、キャプチャを
+開始し直してください。OBS のように自分のフレームレートを一度しか読まないアプリでは、
+アプリ側の設定を変えたときも開始し直す必要があります。
+
 ## Rust の設定では
 
 ```rust
@@ -94,3 +114,11 @@ COMPOSITOR.portal.on_source_pick(|pick| {
 すぐでも後からでもよく、どのスレッドからでも答えられます。答えずに破棄すると
 ポータルに任せます。`pick.on_withdrawn(...)` はアプリが待つのをやめたときに呼ばれ、
 `pick.picker_json()` は `SHOJIWM_PORTAL_PICKER` 用プログラムに渡す形の要求を返します。
+
+取り込みの頻度は `set_screencast` で指定します。
+
+```rust
+COMPOSITOR.portal.set_screencast(ScreencastOptions {
+    max_fps: ScreencastMaxFps::Auto,
+});
+```
