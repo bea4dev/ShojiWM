@@ -1233,6 +1233,15 @@ impl ConfigRuntime for ReactiveRuntime {
                         });
                         RuntimeReply::PointerHook(pointer_hook(invoked))
                     }
+                    InputRequest::GesturePinch(event) => {
+                        let invoked = batch(|| {
+                            emit(
+                                |listeners| listeners.gesture_pinch.clone(),
+                                |listener| listener(event),
+                            )
+                        });
+                        RuntimeReply::PointerHook(pointer_hook(invoked))
+                    }
                     InputRequest::PointerRegion(event) => {
                         let handler = with_registry(|registry| {
                             registry.region_handlers.get(&event.id).cloned()

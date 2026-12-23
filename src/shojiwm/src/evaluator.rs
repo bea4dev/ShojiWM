@@ -1764,6 +1764,37 @@ impl EmbeddedDecorationEvaluator {
         Ok(interaction_invocation_from_response(&self.host, response))
     }
 
+    pub fn gesture_pinch(
+        &self,
+        event: &shojiwm_lib::ssd::GesturePinchEventSnapshot,
+        now_ms: u64,
+    ) -> Result<DecorationPointerMoveAsyncInvocation, DecorationEvaluationError> {
+        let mut runtime_guard = self.runtime.lock().map_err(|_| {
+            DecorationEvaluationError::RuntimeProtocol("runtime mutex poisoned".into())
+        })?;
+        let runtime = self.ensure_runtime(&mut runtime_guard)?;
+        let request_id = runtime.next_request_id;
+        runtime.next_request_id += 1;
+        let (display_state, input_state, runtime_state_generation) =
+            self.interaction_state_payload(runtime.last_sent_runtime_state_generation);
+
+        runtime.write_interaction_request(NativeInteractionRequest::GesturePinch {
+            request_id,
+            event: event.clone(),
+            now_ms,
+            display_state,
+            input_state,
+        })?;
+        runtime.last_sent_runtime_state_generation = runtime_state_generation;
+        let response = if let Some(response) = runtime.read_interaction_response()? {
+            response
+        } else {
+            return Err(runtime_failed_error(runtime));
+        };
+        validate_interaction_response(&response, request_id, "gesturePinch")?;
+        Ok(interaction_invocation_from_response(&self.host, response))
+    }
+
     pub fn pointer_region(
         &self,
         event: &shojiwm_lib::runtime_pointer_region::PointerRegionEventSnapshot,
@@ -4840,6 +4871,9 @@ COMPOSITOR.event.onPointerMove(() => {});
 COMPOSITOR.event.onPointerMoveAsync(() => {});
 COMPOSITOR.event.onGestureSwipe(() => {});
 COMPOSITOR.event.onGestureSwipeAsync(() => {});
+COMPOSITOR.event.onGesturePinch((event) => {
+  if (event.scale !== 1.5) throw new Error("scale");
+});
 COMPOSITOR.event.onWindowMove(() => {});
 COMPOSITOR.event.onWindowResize(() => {});
 "#,
@@ -4863,6 +4897,7 @@ COMPOSITOR.event.onWindowResize(() => {});
         assert!(event_config.pointer_move_async);
         assert!(event_config.gesture_swipe);
         assert!(event_config.gesture_swipe_async);
+        assert!(event_config.gesture_pinch);
 
         let pointer = PointerMoveEventSnapshot {
             position: PointerMovePointSnapshot { x: 10.0, y: 20.0 },
@@ -4889,6 +4924,24 @@ COMPOSITOR.event.onWindowResize(() => {});
                 .expect("native async pointer event should complete")
                 .expect("runtime should be available")
                 .0
+                .invoked
+        );
+
+        let pinch = shojiwm_lib::ssd::GesturePinchEventSnapshot {
+            phase: GestureSwipePhaseSnapshot::Update,
+            fingers: 2,
+            scale: 1.5,
+            rotation: 0.0,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            position: Some(pointer.position),
+            output_name: None,
+            timestamp: 2,
+        };
+        assert!(
+            evaluator
+                .gesture_pinch(&pinch, 2)
+                .expect("native pinch event should complete")
                 .invoked
         );
 

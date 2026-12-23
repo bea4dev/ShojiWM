@@ -100,6 +100,7 @@ window manager decides how to honor them.
 | --- | --- |
 | `onPointerMove(event)` / `onPointerMoveAsync(event)` | The pointer moves |
 | `onGestureSwipe(event)` / `onGestureSwipeAsync(event)` | A multi-finger touchpad swipe progresses |
+| `onGesturePinch(event)` | A touchpad pinch progresses: `scale` is 1 at the start and grows as the fingers spread. Clients never receive pinches |
 | `onPointerRegion(event)` | The pointer enters, leaves or pushes against a [pointer region](./keybindings-and-pointer.md#pointer-regions) |
 | `onOutputChange(event)` | An output is added/removed/reconfigured |
 | `onInputDeviceChange(...)` | The set of input devices changes (hotplug) |
@@ -108,7 +109,7 @@ window manager decides how to honor them.
 
 ### Synchronous and async input listeners
 
-`onPointerMove` and `onGestureSwipe` run synchronously on the compositor input
+`onPointerMove`, `onGestureSwipe` and `onGesturePinch` run synchronously on the compositor input
 path through the native runtime bridge. Prefer these for short handlers that
 must update window management state with minimum latency. They must not perform
 blocking I/O or other expensive work.

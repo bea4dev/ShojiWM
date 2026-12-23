@@ -1,5 +1,5 @@
-//! `COMPOSITOR.input.grab()`: take all keyboard, pointer button, scroll and
-//! swipe input until [`InputGrab::release`]. Pointer motion still moves the
+//! `COMPOSITOR.input.grab()`: take all keyboard, pointer button, scroll, swipe
+//! and pinch input until [`InputGrab::release`]. Pointer motion still moves the
 //! cursor and is reported too.
 //!
 //! ```no_run
@@ -18,7 +18,10 @@ use std::{cell::RefCell, rc::Rc};
 use shojiwm_lib::{
     runtime_api::HostMessage,
     runtime_input_grab::{InputGrabEventSnapshot, RuntimeInputGrabUpdate},
-    ssd::{GestureSwipeEventSnapshot, PointerModifierStateSnapshot, PointerMovePointSnapshot},
+    ssd::{
+        GesturePinchEventSnapshot, GestureSwipeEventSnapshot, PointerModifierStateSnapshot,
+        PointerMovePointSnapshot,
+    },
 };
 
 use crate::runtime;
@@ -98,6 +101,7 @@ pub struct InputGrabOptions {
     on_pointer_button: Handler<InputGrabPointerButtonEvent>,
     on_scroll: Handler<InputGrabScrollEvent>,
     on_swipe: Handler<GestureSwipeEventSnapshot>,
+    on_pinch: Handler<GesturePinchEventSnapshot>,
     on_cancel: Handler<InputGrabCancelReason>,
 }
 
@@ -128,6 +132,11 @@ impl InputGrabOptions {
 
     pub fn on_swipe(mut self, f: impl Fn(&GestureSwipeEventSnapshot) + 'static) -> Self {
         self.on_swipe = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_pinch(mut self, f: impl Fn(&GesturePinchEventSnapshot) + 'static) -> Self {
+        self.on_pinch = Some(Rc::new(f));
         self
     }
 
@@ -298,6 +307,7 @@ pub(crate) fn dispatch(grab_id: u64, event: &InputGrabEventSnapshot) -> bool {
             },
         ),
         InputGrabEventSnapshot::Swipe { event } => call(&options.on_swipe, event),
+        InputGrabEventSnapshot::Pinch { event } => call(&options.on_pinch, event),
         InputGrabEventSnapshot::Cancel { reason } => {
             CURRENT.with(|current| *current.borrow_mut() = None);
             let reason = match reason.as_str() {

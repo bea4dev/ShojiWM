@@ -2904,12 +2904,12 @@ export interface InputController {
    */
   reconfigure(): void;
   /**
-   * Take all keyboard, pointer button, scroll and swipe input until the
+   * Take all keyboard, pointer button, scroll, swipe and pinch input until the
    * returned grab is released, for modal UIs drawn by the compositor (a
    * window switcher). Clients lose the pointer meanwhile; the cursor still
    * moves. Key bindings do not fire while a grab is held. The compositor ends
    * the grab itself (`onCancel`) when the screen locks or a handler throws.
-   * 返り値のグラブを解放するまで、キーボード・ポインタボタン・スクロール・スワイプの
+   * 返り値のグラブを解放するまで、キーボード・ポインタボタン・スクロール・スワイプ・ピンチの
    * 入力をすべて受け取ります（ウィンドウスイッチャーなどのモーダル UI 用）。
    * その間クライアントはポインタを失い、キーバインドは発火しません。
    *

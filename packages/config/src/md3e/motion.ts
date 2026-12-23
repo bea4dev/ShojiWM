@@ -6,6 +6,10 @@
  * easing over the time it takes to settle. Animations the compositor plays
  * itself (`scheduleAnimation`) take cubic Béziers only, so for those there are
  * the Béziers of Material 3 that come closest.
+ *
+ * An easing starts from rest. What may be sent somewhere else while it still
+ * moves (a selection frame, a camera) is a `SpringValue`, which keeps its
+ * speed.
  */
 import { cubicBezier, type EasingFunction } from "shoji_wm";
 
@@ -14,6 +18,8 @@ export interface Spring {
   easing: EasingFunction;
   /** Milliseconds. */
   duration: number;
+  dampingRatio: number;
+  stiffness: number;
 }
 
 /**
@@ -46,7 +52,85 @@ export function spring(dampingRatio: number, stiffness: number): Spring {
   return {
     easing: (p: number) => (p >= 1 ? 1 : p <= 0 ? 0 : at(p * settle)),
     duration: Math.round(settle * 1000),
+    dampingRatio,
+    stiffness,
   };
+}
+
+/**
+ * A number on a spring. Sent to a new target on its way it turns there with
+ * the speed it has, instead of starting over. Whoever owns it steps it once
+ * per frame.
+ */
+export class SpringValue {
+  public value: number;
+  /** Per second. */
+  public velocity = 0;
+  public target: number;
+  private spring: Spring;
+
+  /** At rest within `precision` of the target. */
+  public constructor(
+    value: number,
+    spring: Spring,
+    private readonly precision = 0.001,
+  ) {
+    this.value = value;
+    this.target = value;
+    this.spring = spring;
+  }
+
+  /** Jumps to `value` and rests there. */
+  public set(value: number) {
+    this.value = value;
+    this.target = value;
+    this.velocity = 0;
+  }
+
+  /** Heads for `target`, from here and at the current speed. */
+  public to(target: number, spring: Spring = this.spring) {
+    this.target = target;
+    this.spring = spring;
+  }
+
+  public get moving(): boolean {
+    return this.value !== this.target || this.velocity !== 0;
+  }
+
+  /** Advances by `dtMs`, however long that is; true while it still moves. */
+  public step(dtMs: number): boolean {
+    if (!this.moving) {
+      return false;
+    }
+    const t = dtMs / 1000;
+    const { dampingRatio: zeta, stiffness } = this.spring;
+    const omega = Math.sqrt(stiffness);
+    const x = this.value - this.target;
+    const v = this.velocity;
+    if (zeta < 1) {
+      const damped = omega * Math.sqrt(1 - zeta * zeta);
+      const decay = Math.exp(-zeta * omega * t);
+      const b = (v + zeta * omega * x) / damped;
+      const cos = Math.cos(damped * t);
+      const sin = Math.sin(damped * t);
+      this.value = this.target + decay * (x * cos + b * sin);
+      this.velocity =
+        decay * ((b * damped - zeta * omega * x) * cos - (x * damped + zeta * omega * b) * sin);
+    } else {
+      const decay = Math.exp(-omega * t);
+      const b = v + omega * x;
+      this.value = this.target + decay * (x + b * t);
+      this.velocity = decay * (b - omega * (x + b * t));
+    }
+    if (
+      Math.abs(this.value - this.target) < this.precision &&
+      Math.abs(this.velocity) < this.precision * omega
+    ) {
+      this.set(this.target);
+      return false;
+    }
+    return true;
+  }
 }
 
 // The springs of Material 3 Expressive's motion scheme. Spatial ones move,

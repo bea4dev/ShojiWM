@@ -409,7 +409,7 @@ pub struct StablePaintElement {
 }
 
 impl PaintElementState {
-    fn element(
+    pub(crate) fn element(
         &mut self,
         renderer: &mut GlesRenderer,
         item: &PaintItem,
@@ -503,6 +503,15 @@ impl Element for StablePaintElement {
 }
 
 impl StablePaintElement {
+    /// The same drawing as a new element, moved by `offset`.
+    pub(crate) fn detached(&self, offset: Point<i32, Physical>) -> Self {
+        Self {
+            id: Id::new(),
+            geometry: Rectangle::new(self.geometry.loc + offset, self.geometry.size),
+            ..self.clone()
+        }
+    }
+
     /// The transparent interior in `dst`-local pixels, mapped through the
     /// `src` -> `dst` scaling (wrappers may crop or rescale the element) and
     /// shrunk to whole pixels so the skipped area never holds a painted one.

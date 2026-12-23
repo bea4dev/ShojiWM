@@ -381,6 +381,7 @@ import {
   type PointerMoveEvent,
   type PointerRegionEvent,
   type GestureSwipeEvent,
+  type GesturePinchEvent,
   dispatchInputGrabEvent,
   dispatchDndEvent,
   installDndWindowResolver,
@@ -715,6 +716,15 @@ interface GestureSwipeRequest {
   inputState?: Record<string, InputDeviceInfo>;
 }
 
+interface GesturePinchRequest {
+  requestId: number;
+  kind: "gesturePinch";
+  event: GesturePinchEvent;
+  nowMs: number;
+  displayState?: Record<string, OutputStateSnapshot>;
+  inputState?: Record<string, InputDeviceInfo>;
+}
+
 interface PointerRegionRequest {
   requestId: number;
   kind: "pointerRegion";
@@ -820,6 +830,7 @@ type RuntimeRequest =
   | WindowActivateRequest
   | PointerMoveRequest
   | GestureSwipeRequest
+  | GesturePinchRequest
   | PointerRegionRequest
   | InputGrabRequest
   | DndRequest
@@ -1146,6 +1157,7 @@ interface NativeInteractionSuccess {
     | "pointerMoveAsync"
     | "gestureSwipe"
     | "gestureSwipeAsync"
+    | "gesturePinch"
     | "pointerRegion"
     | "inputGrab"
     | "dnd"
@@ -1741,6 +1753,7 @@ async function main(configPath: string, embeddedBridge: EmbeddedRuntimeBridge) {
           case "kdeDecorationDefault":
           case "selectRenderGpu":
           case "workspaceActivate":
+          case "gesturePinch":
           case "pointerRegion":
           case "inputGrab":
           case "dnd":
@@ -2493,6 +2506,30 @@ async function main(configPath: string, embeddedBridge: EmbeddedRuntimeBridge) {
           } else if (request.kind === "pointerRegion") {
             const result = interactionMutationResult(
               events.emitPointerRegion(request.event),
+            );
+            const keyBindingConfig = pendingKeyBindingConfigPayload();
+            const pointerConfig = pendingPointerConfigPayload();
+            const inputConfig = pendingInputConfigPayload();
+            const eventConfig = pendingEventConfigPayload(events);
+            const processConfig = pendingProcessConfigPayload();
+            const processActions = pendingProcessActionsPayload();
+            await writeInteractionEventResponse(embeddedBridge, {
+              requestId: request.requestId,
+              ok: true,
+              kind: request.kind,
+              ...result,
+              displayConfig: pendingDisplayConfigPayload(),
+              workspaceConfig: pendingWorkspaceConfigPayload(),
+              keyBindingConfig,
+              pointerConfig,
+              inputConfig,
+              eventConfig,
+              processConfig,
+              processActions,
+            });
+          } else if (request.kind === "gesturePinch") {
+            const result = interactionMutationResult(
+              events.emitGesturePinch(request.event),
             );
             const keyBindingConfig = pendingKeyBindingConfigPayload();
             const pointerConfig = pendingPointerConfigPayload();

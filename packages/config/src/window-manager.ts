@@ -1953,6 +1953,21 @@ export class HybridWindowManager {
     );
   }
 
+  /**
+   * The workspaces of `monitor` in order: the ones with windows, and the
+   * active one even while empty.
+   */
+  public workspacesOn(monitor: string): Workspace[] {
+    this.syncWorkspaces();
+    return Array.from(this.workspaces.values())
+      .filter(
+        (workspace) =>
+          workspace.monitor === monitor &&
+          (workspace.windowCount() > 0 || workspace.isActive()),
+      )
+      .sort((a, b) => a.index - b.index);
+  }
+
   /** Name (connector) of the monitor under the cursor; updated on pointer move. */
   public getCurrentMonitorName(): string {
     this.syncWorkspaces();

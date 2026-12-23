@@ -237,6 +237,11 @@ impl CompositionScene for GpuScene {
     fn solid(&self, e: SolidColorRenderElement) -> Self::Element {
         Self::Element::Blink(e)
     }
+    fn paint(&self, e: crate::backend::paint::StablePaintElement) -> Self::Element {
+        Self::Element::Decoration(crate::backend::decoration::DecorationSceneElements::Paint(
+            e,
+        ))
+    }
 }
 
 #[test]
@@ -357,6 +362,7 @@ fn composition_gpu_preserves_live_source_visibility_across_cached_and_hidden_fra
     plan.nodes.push(CompositionNode::Solid {
         rect: None,
         color: [0.0, 0.0, 0.0, 1.0],
+        style: None,
     });
     assert!(
         !draw(
@@ -375,6 +381,7 @@ fn composition_gpu_preserves_live_source_visibility_across_cached_and_hidden_fra
     plan.textures[0].nodes.push(CompositionNode::Solid {
         rect: None,
         color: [0.0, 0.0, 0.0, 1.0],
+        style: None,
     });
     assert!(
         !draw(
@@ -511,4 +518,99 @@ fn composition_gpu_reuses_a_texture_that_comes_back() {
         )
         .is_empty()
     );
+}
+
+/// Draws a styled solid and reads it back: the border and shadow show, the
+/// transparent middle does not, a changed color repaints. Skipped without a
+/// render node.
+#[test]
+fn a_styled_solid_draws_its_border_and_shadow_only() {
+    use smithay::backend::allocator::gbm::GbmDevice;
+    use smithay::backend::egl::{EGLContext, EGLDisplay};
+    use smithay::backend::renderer::ExportMem;
+    let Some(renderer) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/dri/renderD128")
+        .ok()
+        .and_then(|fd| GbmDevice::new(fd).ok())
+        .and_then(|gbm| unsafe { EGLDisplay::new(gbm) }.ok())
+        .and_then(|display| EGLContext::new(&display).ok())
+        .and_then(|context| unsafe { GlesRenderer::new(context) }.ok())
+    else {
+        return;
+    };
+    const SIZE: i32 = 64;
+    let mut scene = GpuScene {
+        renderer,
+        source: Id::new(),
+        source_commit: CommitCounter::default(),
+        color: [0.0; 4],
+        snapshot: None,
+        use_snapshot: false,
+    };
+    let plan = |border: &str| -> OutputComposition {
+        serde_json::from_str(&format!(
+            r#"{{ "nodes": [{{ "kind": "solid", "color": [0, 0, 0, 0],
+                "rect": {{ "x": 16, "y": 16, "width": 32, "height": 32 }},
+                "style": {{ "borderRadius": 8, "border": {{ "px": 4, "color": {border} }},
+                    "boxShadow": [{{ "blur": 8, "color": [0, 0, 1, 1] }}] }} }}] }}"#
+        ))
+        .unwrap()
+    };
+    let ctx = SceneContext {
+        output_geo: Rectangle::from_size((SIZE, SIZE).into()),
+        scale: Scale::from(1.0),
+        primary: true,
+        scope: "test".into(),
+    };
+    let mut targets = CompositionTargets::default();
+    let mut tracker = OutputDamageTracker::new((SIZE, SIZE), 1.0, Transform::Normal);
+    let mut buffer: GlesTexture =
+        Offscreen::create_buffer(&mut scene.renderer, Fourcc::Abgr8888, (SIZE, SIZE).into())
+            .unwrap();
+    let mut draw = |plan: &OutputComposition, age: usize| {
+        let built = Builder::new(plan, "test")
+            .build(&mut scene, &mut targets, &ctx)
+            .unwrap();
+        assert_eq!(built.elements.len(), 2);
+        let mut framebuffer = scene.renderer.bind(&mut buffer).unwrap();
+        let damaged = tracker
+            .render_output(
+                &mut scene.renderer,
+                &mut framebuffer,
+                age,
+                &built.elements,
+                [0.0; 4],
+            )
+            .unwrap()
+            .damage
+            .is_some();
+        let mapping = scene
+            .renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size((SIZE, SIZE).into()),
+                Fourcc::Abgr8888,
+            )
+            .unwrap();
+        let pixels = scene.renderer.map_texture(&mapping).unwrap().to_vec();
+        let at = move |x: i32, y: i32| {
+            let offset = ((y * SIZE + x) * 4) as usize;
+            <[u8; 4]>::try_from(&pixels[offset..offset + 4]).unwrap()
+        };
+        (damaged, at)
+    };
+    let (_, at) = draw(&plan("[1, 0, 0, 1]"), 0);
+    assert_eq!(at(18, 32), [255, 0, 0, 255], "the border");
+    assert_eq!(at(32, 32), [0; 4], "the middle");
+    let [r, _, b, _] = at(12, 32);
+    assert!(r == 0 && b > 40, "the shadow outside: {:?}", at(12, 32));
+    assert_eq!(at(22, 32), [0; 4], "no shadow under the solid");
+    assert_eq!(at(16, 16)[0], 0, "the corner is cut");
+    let (damaged, _) = draw(&plan("[1, 0, 0, 1]"), 1);
+    assert!(!damaged, "nothing changed");
+    let (damaged, at) = draw(&plan("[0, 1, 0, 1]"), 1);
+    assert!(damaged);
+    assert_eq!(at(18, 32), [0, 255, 0, 255]);
 }

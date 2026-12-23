@@ -335,11 +335,41 @@ export type GestureSwipeAsyncListener = (
   event: GestureSwipeEvent,
 ) => void | Promise<void>;
 
+/**
+ * A touchpad pinch.
+ * タッチパッドのピンチ。
+ */
+export interface GesturePinchEvent {
+  phase: GestureSwipePhase;
+  fingers: number;
+  /**
+   * The fingers' spread relative to the start: 1 at the start, above 1 while
+   * spreading. The end repeats the last one.
+   * 開始時を 1 とした指の開き具合。広げると 1 より大きくなります。終了時は最後の値です。
+   */
+  scale: number;
+  /**
+   * Change in angle since the last update, in degrees, clockwise positive.
+   * 前回からの角度の変化（度、時計回りが正）。
+   */
+  rotation: number;
+  /** How far the fingers moved together since the last update. / 前回からの指全体の移動量。 */
+  deltaX: number;
+  deltaY: number;
+  /** Global logical position of the cursor. / カーソルのグローバル論理座標。 */
+  position?: PointerMovePoint;
+  outputName?: string;
+  timestamp: number;
+}
+
+export type GesturePinchListener = (event: GesturePinchEvent) => void;
+
 export interface RuntimeEventConfig {
   pointerMove: boolean;
   pointerMoveAsync: boolean;
   gestureSwipe: boolean;
   gestureSwipeAsync: boolean;
+  gesturePinch: boolean;
   dnd: boolean;
   sourcePick: boolean;
   screencastMaxFps: ScreencastMaxFps;
@@ -590,6 +620,24 @@ export interface CompositorEventController {
    */
   onGestureSwipeAsync(listener: GestureSwipeAsyncListener): () => void;
   /**
+   * Fires synchronously on each phase of a touchpad pinch. Clients never
+   * receive pinches. A pinch that begins under an input grab goes to the
+   * grab's `onPinch` instead.
+   *
+   * タッチパッドのピンチの各段階で同期的に呼ばれます。ピンチがクライアントに届くことは
+   * ありません。入力グラブ中に始まったピンチは、グラブの `onPinch` に届きます。
+   *
+   * @example
+   * ```ts
+   * COMPOSITOR.event.onGesturePinch((event) => {
+   *   if (event.fingers === 4 && event.phase === "end" && event.scale < 0.8) {
+   *     openOverview();
+   *   }
+   * });
+   * ```
+   */
+  onGesturePinch(listener: GesturePinchListener): () => void;
+  /**
    * Fires when the pointer enters, leaves or pushes against a region defined
    * with `COMPOSITOR.pointer.defineRegion`. The compositor hit-tests regions
    * itself, so pointer motion elsewhere costs no runtime call.
@@ -684,6 +732,8 @@ export interface CompositorEventController {
   /** @internal */
   emitGestureSwipeAsync(event: GestureSwipeEvent): Promise<boolean>;
   /** @internal */
+  emitGesturePinch(event: GesturePinchEvent): boolean;
+  /** @internal */
   emitPointerRegion(event: PointerRegionEvent): boolean;
   /** @internal */
   emitCreateLayer(layer: WaylandLayer): void;
@@ -727,6 +777,7 @@ export function createCompositorEventController(): CompositorEventController {
   const pointerMoveAsyncListeners = new Set<PointerMoveAsyncListener>();
   const gestureSwipeListeners = new Set<GestureSwipeListener>();
   const gestureSwipeAsyncListeners = new Set<GestureSwipeAsyncListener>();
+  const gesturePinchListeners = new Set<GesturePinchListener>();
   const pointerRegionListeners = new Set<PointerRegionListener>();
   const createLayerListeners = new Set<LayerCreateListener>();
   const updateLayerListeners = new Set<LayerUpdateListener>();
@@ -835,6 +886,14 @@ export function createCompositorEventController(): CompositorEventController {
       markEventConfigDirty();
       return () => {
         gestureSwipeListeners.delete(listener);
+        markEventConfigDirty();
+      };
+    },
+    onGesturePinch(listener) {
+      gesturePinchListeners.add(listener);
+      markEventConfigDirty();
+      return () => {
+        gesturePinchListeners.delete(listener);
         markEventConfigDirty();
       };
     },
@@ -1000,6 +1059,15 @@ export function createCompositorEventController(): CompositorEventController {
       }
       return true;
     },
+    emitGesturePinch(event) {
+      if (gesturePinchListeners.size === 0) {
+        return false;
+      }
+      for (const listener of gesturePinchListeners) {
+        listener(event);
+      }
+      return true;
+    },
     async emitGestureSwipeAsync(event) {
       if (gestureSwipeAsyncListeners.size === 0) {
         return false;
@@ -1078,6 +1146,7 @@ export function createCompositorEventController(): CompositorEventController {
         pointerMoveAsync: pointerMoveAsyncListeners.size > 0,
         gestureSwipe: gestureSwipeListeners.size > 0,
         gestureSwipeAsync: gestureSwipeAsyncListeners.size > 0,
+        gesturePinch: gesturePinchListeners.size > 0,
         dnd: hasDndStartListeners(),
         sourcePick: hasSourcePickHandler(),
         screencastMaxFps: screencastMaxFps(),

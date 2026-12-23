@@ -360,6 +360,9 @@ pub struct RuntimeEventConfigUpdate {
     pub gesture_swipe: bool,
     #[serde(default)]
     pub gesture_swipe_async: bool,
+    /// Touchpad pinches (`InputRequest::GesturePinch`).
+    #[serde(default)]
+    pub gesture_pinch: bool,
     /// Touchpad pinches (`RuntimeEvent::GesturePinch`).
     #[serde(default)]
     pub gesture_pinch_async: bool,

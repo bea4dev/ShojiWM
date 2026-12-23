@@ -79,8 +79,8 @@ export interface FrameOptions {
   window: WaylandWindow;
   /** The frame's rect on screen (logical px). */
   rect: ReadonlySignal<ManagedWindowRect>;
-  /** The window is drawn into a texture of its own (the switcher). */
-  backdropless: boolean;
+  /** True while the window is drawn into a texture of its own (the switcher, the overview). */
+  backdropless: ReadonlySignal<boolean>;
   /** Takes the place of the shadow while it holds one (the switcher's pick). */
   shadow?: MaybeSignal<BoxShadowValue[] | undefined>;
 }
@@ -110,7 +110,8 @@ const TITLE_BAR_ALPHA = 1.0;
  * the switcher's textures there is nothing behind to blur.
  */
 function frosted(options: FrameOptions, children: CompositionRenderable[]): CompositionRenderable {
-  if (options.backdropless || !BLURRED_APPS.includes(options.window.appId() ?? "")) {
+  // In this order: a window without the blur is not rebuilt as `backdropless` changes.
+  if (!BLURRED_APPS.includes(options.window.appId() ?? "") || options.backdropless()) {
     return (
       <Box direction="column" style={{ flexGrow: 1 }}>
         {children}
@@ -504,7 +505,7 @@ export function Md3Frame(options: FrameOptions): CompositionRenderable {
       interaction={{ resizeHitArea: maximized ? NO_RESIZE : FRAME_RESIZE }}
     >
       {frosted(options, [
-        <TitleBar window={window} alpha={options.backdropless ? 1 : TITLE_BAR_ALPHA} />,
+        <TitleBar window={window} alpha={TITLE_BAR_ALPHA < 1 && options.backdropless() ? 1 : TITLE_BAR_ALPHA} />,
         <ClientWindow />,
       ])}
     </WindowBorder>

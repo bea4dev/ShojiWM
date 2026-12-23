@@ -2983,6 +2983,9 @@ fn backdrop_items_capture_scene(
                             WinitRenderElements::Snapshot(element)
                         }
                         CompositedElement::Solid(element) => WinitRenderElements::Blink(element),
+                        CompositedElement::Paint(element) => WinitRenderElements::Decoration(
+                            crate::backend::decoration::DecorationSceneElements::Paint(element),
+                        ),
                     },
                 );
             }
@@ -5333,6 +5336,12 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
 
     fn solid(&self, element: SolidColorRenderElement) -> WinitRenderElements {
         WinitRenderElements::Blink(element)
+    }
+
+    fn paint(&self, element: crate::backend::paint::StablePaintElement) -> WinitRenderElements {
+        WinitRenderElements::Decoration(crate::backend::decoration::DecorationSceneElements::Paint(
+            element,
+        ))
     }
 }
 

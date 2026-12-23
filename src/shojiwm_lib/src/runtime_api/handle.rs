@@ -544,6 +544,14 @@ impl RuntimeHandle {
         self.post(now_ms as f64, RuntimeEvent::GestureSwipe(event));
     }
 
+    pub fn gesture_pinch(
+        &mut self,
+        event: &crate::ssd::GesturePinchEventSnapshot,
+        now_ms: u64,
+    ) -> Result<DecorationPointerMoveAsyncInvocation, RuntimeError> {
+        self.pointer_hook_reply("gesture pinch", now_ms, InputRequest::GesturePinch(event))
+    }
+
     pub fn gesture_pinch_async(
         &mut self,
         event: crate::ssd::GesturePinchEventSnapshot,

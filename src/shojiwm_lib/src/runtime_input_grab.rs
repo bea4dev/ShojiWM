@@ -1,5 +1,5 @@
 //! `COMPOSITOR.input.grab()`: while a config holds a grab, keyboard, pointer
-//! button, scroll and swipe input goes to the config instead of the clients.
+//! button, scroll, swipe and pinch input goes to the config instead of the clients.
 //!
 //! The grab is modal and takes everything: there is no per-event "pass
 //! through" answer, so input never waits on the runtime to decide where it
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use smithay::input::keyboard::Keycode;
 
 use crate::ssd::{
-    GestureSwipeEventSnapshot, PointerModifierStateSnapshot, PointerMovePointSnapshot,
+    GesturePinchEventSnapshot, GestureSwipeEventSnapshot, PointerModifierStateSnapshot,
+    PointerMovePointSnapshot,
 };
 
 /// Sent by the runtime to start (`active`) or end a grab. Ids are chosen by
@@ -97,6 +98,9 @@ pub enum InputGrabEventSnapshot {
     },
     Swipe {
         event: GestureSwipeEventSnapshot,
+    },
+    Pinch {
+        event: GesturePinchEventSnapshot,
     },
     /// The compositor ended the grab (`"sessionLock"`, `"error"`).
     Cancel {

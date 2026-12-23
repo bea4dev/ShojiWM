@@ -11062,6 +11062,9 @@ fn backdrop_items_capture_scene(
                     match composited.capture_element(renderer, capture_origin_physical, scale) {
                         CompositedElement::Texture(element) => TtyRenderElements::Snapshot(element),
                         CompositedElement::Solid(element) => TtyRenderElements::Blink(element),
+                        CompositedElement::Paint(element) => TtyRenderElements::Decoration(
+                            crate::backend::decoration::DecorationSceneElements::Paint(element),
+                        ),
                     },
                 );
             }
@@ -15535,6 +15538,12 @@ impl crate::backend::composition::CompositionScene for TtyScene<'_> {
         element: smithay::backend::renderer::element::solid::SolidColorRenderElement,
     ) -> TtyRenderElements {
         TtyRenderElements::Blink(element)
+    }
+
+    fn paint(&self, element: crate::backend::paint::StablePaintElement) -> TtyRenderElements {
+        TtyRenderElements::Decoration(crate::backend::decoration::DecorationSceneElements::Paint(
+            element,
+        ))
     }
 }
 

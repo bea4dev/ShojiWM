@@ -1,4 +1,4 @@
-import type { GestureSwipeEvent } from "./events";
+import type { GesturePinchEvent, GestureSwipeEvent } from "./events";
 
 /** Modifier keys held during a grabbed event. / グラブ中のイベントで押されていた修飾キー。 */
 export interface InputGrabModifiers {
@@ -49,7 +49,13 @@ export interface InputGrabPointerButtonEvent {
 }
 
 export interface InputGrabScrollEvent {
-  /** Logical pixels; positive is right / down. / 論理ピクセル。正は右・下。 */
+  /**
+   * Logical pixels, after the device's `scrollFactor`; positive is right /
+   * down. Lifting the fingers off a touchpad sends one more event with both
+   * deltas 0 (`source: "finger"`).
+   * 論理ピクセル（デバイスの `scrollFactor` 適用後）。正は右・下。タッチパッドから指を
+   * 離すと、両方が 0 のイベントがもう一度届きます（`source: "finger"`）。
+   */
   deltaX: number;
   deltaY: number;
   /** Wheel clicks × 120, when the device reports them. / ホイールのクリック数×120。 */
@@ -71,6 +77,7 @@ export interface InputGrabOptions {
   onPointerButton?(event: InputGrabPointerButtonEvent): void;
   onScroll?(event: InputGrabScrollEvent): void;
   onSwipe?(event: GestureSwipeEvent): void;
+  onPinch?(event: GesturePinchEvent): void;
   /**
    * The grab ended without `release()`: the screen locked, a handler threw,
    * or another grab replaced it.
@@ -101,9 +108,9 @@ function native(): NativeInputGrab | undefined {
 }
 
 /**
- * Take all keyboard, pointer button, scroll and swipe input until
+ * Take all keyboard, pointer button, scroll, swipe and pinch input until
  * `release()`. Pointer motion still moves the cursor and is reported too.
- * `release()` まで、キーボード・ポインタボタン・スクロール・スワイプの入力をすべて
+ * `release()` まで、キーボード・ポインタボタン・スクロール・スワイプ・ピンチの入力をすべて
  * 受け取ります。ポインタの移動もカーソルを動かしたうえで届きます。
  */
 export function grabInput(options: InputGrabOptions): InputGrab {
@@ -134,6 +141,7 @@ type WireInputGrabEvent =
   | ({ kind: "pointerButton" } & InputGrabPointerButtonEvent)
   | ({ kind: "scroll" } & InputGrabScrollEvent)
   | { kind: "swipe"; event: GestureSwipeEvent }
+  | { kind: "pinch"; event: GesturePinchEvent }
   | { kind: "cancel"; reason: InputGrabCancelReason };
 
 function withoutNulls<T extends object>(value: T): T {
@@ -175,6 +183,9 @@ export function dispatchInputGrabEvent(
     case "swipe":
       options.onSwipe?.(event.event);
       return options.onSwipe !== undefined;
+    case "pinch":
+      options.onPinch?.(event.event);
+      return options.onPinch !== undefined;
     case "cancel":
       current = null;
       options.onCancel?.(event.reason);

@@ -86,6 +86,7 @@ pub(crate) struct Listeners {
     pub pointer_move_async: Vec<RefListener<PointerMoveEventSnapshot>>,
     pub gesture_swipe: Vec<RefListener<GestureSwipeEventSnapshot>>,
     pub gesture_swipe_async: Vec<RefListener<GestureSwipeEventSnapshot>>,
+    pub gesture_pinch: Vec<RefListener<shojiwm_lib::ssd::GesturePinchEventSnapshot>>,
     pub gesture_pinch_async: Vec<RefListener<shojiwm_lib::ssd::GesturePinchEventSnapshot>>,
     pub pointer_region:
         Vec<RefListener<shojiwm_lib::runtime_pointer_region::PointerRegionEventSnapshot>>,
@@ -491,6 +492,7 @@ pub(crate) fn publish_pending() {
                     pointer_move_async: !listeners.pointer_move_async.is_empty(),
                     gesture_swipe: !listeners.gesture_swipe.is_empty(),
                     gesture_swipe_async: !listeners.gesture_swipe_async.is_empty(),
+                    gesture_pinch: !listeners.gesture_pinch.is_empty(),
                     gesture_pinch_async: !listeners.gesture_pinch_async.is_empty(),
                     dnd: !listeners.dnd_start.is_empty(),
                     source_pick: registry.source_pick_handler.is_some(),

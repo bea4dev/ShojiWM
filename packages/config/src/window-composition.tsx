@@ -74,7 +74,8 @@ export function windowStackOrder(
 
 export function createWindowComposition(
   windowManager: HybridWindowManager,
-  switcher: WindowSwitcher,
+  /** Whatever draws windows into textures of their own (the switcher, the overview). */
+  switcher: Pick<WindowSwitcher, "blurSuspended" | "isSelected">,
 ): (window: WaylandWindow) => CompositionRenderable {
   return (window) => {
     const workspaceVisible = window.state[WINDOW_STATE_WORKSPACE_VISIBLE];
@@ -124,9 +125,8 @@ export function createWindowComposition(
     const options = {
       window,
       rect: managedRect,
-      // Inside the switcher's per-window textures there is nothing behind a
-      // window.
-      backdropless: switcher.blurSuspended(),
+      // Inside a texture that holds one window there is nothing behind it.
+      backdropless: switcher.blurSuspended,
       // The window picked in the switcher has a ring. A signal of its own: flipping
       // through the switcher then patches the shadows of the two windows
       // involved, instead of rebuilding every window.

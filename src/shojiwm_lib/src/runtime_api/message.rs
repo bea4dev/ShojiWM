@@ -137,6 +137,7 @@ pub enum InputRequest<'a> {
     },
     PointerMove(&'a PointerMoveEventSnapshot),
     GestureSwipe(&'a GestureSwipeEventSnapshot),
+    GesturePinch(&'a crate::ssd::GesturePinchEventSnapshot),
     /// The pointer entered, left or pressed against a `defineRegion` region.
     /// Answered like a pointer hook.
     PointerRegion(&'a crate::runtime_pointer_region::PointerRegionEventSnapshot),

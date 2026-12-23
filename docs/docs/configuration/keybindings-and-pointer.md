@@ -348,9 +348,10 @@ COMPOSITOR.event.onPointerRegion((event) => {
 ## Input grab
 
 `COMPOSITOR.input.grab(handlers)` takes all input until the returned grab is
-released: keys, pointer buttons, scrolling and swipes go to your handlers
+released: keys, pointer buttons, scrolling, swipes and pinches go to your handlers
 instead of the clients. It is for modal UIs the compositor draws itself, such
-as the default config's [Flip 3D](./default-config.md#flip-3d) switcher.
+as the default config's [Flip 3D](./default-config.md#flip-3d) switcher and
+[overview](./default-config.md#overview).
 
 ```ts
 const grab = COMPOSITOR.input.grab({
@@ -362,6 +363,7 @@ const grab = COMPOSITOR.input.grab({
   onPointerButton(event) {},  // { button, buttonName: "left" | ..., state, position, outputName }
   onScroll(event) {},         // { deltaX, deltaY, discreteX, discreteY, source, position }
   onSwipe(event) {},          // a GestureSwipeEvent
+  onPinch(event) {},          // a GesturePinchEvent: { phase, fingers, scale, rotation, position, ... }
   onCancel(reason) {},        // "sessionLock" | "error" | "replaced"
 });
 ```
@@ -382,6 +384,11 @@ const grab = COMPOSITOR.input.grab({
   unreachable. `onCancel` tells you (not on reload: that config is gone).
   Starting another grab replaces the current one, whose `onCancel` gets
   `"replaced"`.
+- **A gesture belongs to where it began.** A swipe or pinch already under way
+  when the grab starts keeps going to `onGestureSwipe` / `onGesturePinch` until
+  the fingers lift; one that begins under the grab goes to the grab to its end.
+- **Two fingers leaving a touchpad** arrive as one more `onScroll` with both
+  deltas 0 and `source: "finger"`: the moment to let a view glide on.
 - Touch input is not grabbed.
 
 Calls that act on windows (`window.focus()`, activating a window through your

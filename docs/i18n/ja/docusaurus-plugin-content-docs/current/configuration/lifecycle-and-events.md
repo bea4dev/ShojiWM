@@ -99,6 +99,7 @@ COMPOSITOR.event.onFocus((window, focused) => {
 | --- | --- |
 | `onPointerMove(event)` / `onPointerMoveAsync(event)` | ポインターが移動したとき |
 | `onGestureSwipe(event)` / `onGestureSwipeAsync(event)` | マルチフィンガースワイプが進行したとき |
+| `onGesturePinch(event)` | タッチパッドのピンチが進行したとき。`scale` は開始時が 1 で、指を広げると大きくなります。ピンチがクライアントに届くことはありません |
 | `onPointerRegion(event)` | [ポインター領域](./keybindings-and-pointer.md#ポインター領域)にポインターが入った・出た・押し込んだとき |
 | `onOutputChange(event)` | 出力が追加／削除／再構成されたとき |
 | `onInputDeviceChange(...)` | 入力デバイスのセットが変わったとき（ホットプラグ） |
@@ -107,7 +108,7 @@ COMPOSITOR.event.onFocus((window, focused) => {
 
 ### 同期・非同期の入力リスナー
 
-`onPointerMove` と `onGestureSwipe` は、ネイティブランタイムブリッジを通じて
+`onPointerMove`・`onGestureSwipe`・`onGesturePinch` は、ネイティブランタイムブリッジを通じて
 コンポジターの入力経路上で同期実行されます。ウィンドウ管理状態を最小遅延で更新する
 短いハンドラではこちらを推奨します。ブロッキング I/O や重い処理は行わないでください。
 

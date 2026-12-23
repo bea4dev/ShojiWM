@@ -176,6 +176,15 @@ pub struct RuntimeGestureSwipeState {
     pub grabbed: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeGesturePinchState {
+    pub fingers: u32,
+    /// The last scale reported.
+    pub scale: f64,
+    /// Began while an input grab was held: the whole gesture goes to the grab.
+    pub grabbed: bool,
+}
+
 /// Per-surface marker tracking whether we have already reinterpreted the cursor
 /// hotspot for an oversized cursor buffer (Xwayland HiDPI workaround). Reset in
 /// `SeatHandler::cursor_image` whenever a new cursor surface is set, applied at
@@ -557,10 +566,11 @@ pub struct ShojiWM {
     pub pointer_dispatch: crate::pointer_dispatch::PointerDispatchQueue,
     pub runtime_gesture_swipe_enabled: bool,
     pub runtime_gesture_swipe_async_enabled: bool,
-    /// The config listens to touchpad pinches; the fingers of the one in
-    /// progress.
+    /// The config listens to touchpad pinches.
+    pub runtime_gesture_pinch_enabled: bool,
     pub runtime_gesture_pinch_async_enabled: bool,
-    pub runtime_gesture_pinch_fingers: u32,
+    /// The pinch in progress.
+    pub runtime_gesture_pinch: Option<RuntimeGesturePinchState>,
     /// The config listens to drag and drop (`COMPOSITOR.dnd.event.onStart`).
     pub runtime_dnd_enabled: bool,
     /// The config answers screen-sharing source picks (`COMPOSITOR.portal.onSourcePick`).
@@ -2072,8 +2082,9 @@ impl ShojiWM {
             pointer_dispatch: Default::default(),
             runtime_gesture_swipe_enabled: false,
             runtime_gesture_swipe_async_enabled: false,
+            runtime_gesture_pinch_enabled: false,
             runtime_gesture_pinch_async_enabled: false,
-            runtime_gesture_pinch_fingers: 0,
+            runtime_gesture_pinch: None,
             runtime_dnd_enabled: false,
             runtime_source_pick_enabled: false,
             runtime_screencast_max_fps: Default::default(),
@@ -4331,6 +4342,7 @@ impl ShojiWM {
         self.runtime_pointer_move_async_enabled = update.pointer_move_async;
         self.runtime_gesture_swipe_enabled = update.gesture_swipe;
         self.runtime_gesture_swipe_async_enabled = update.gesture_swipe_async;
+        self.runtime_gesture_pinch_enabled = update.gesture_pinch;
         self.runtime_gesture_pinch_async_enabled = update.gesture_pinch_async;
     }
 

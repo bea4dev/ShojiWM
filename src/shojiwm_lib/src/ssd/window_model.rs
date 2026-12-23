@@ -271,8 +271,9 @@ pub struct GestureSwipeEventSnapshot {
 }
 
 /// A touchpad pinch: `scale` is the fingers' spread relative to the start
-/// (1 at the start, above 1 spreading), `rotation` the change in angle since
-/// the last update in degrees, clockwise positive.
+/// (1 at the start, above 1 spreading; the end repeats the last one),
+/// `rotation` the change in angle since the last update in degrees, clockwise
+/// positive.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GesturePinchEventSnapshot {

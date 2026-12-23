@@ -63,12 +63,27 @@ COMPOSITOR.rendering.composition = (output: OutputInfo) => CompositionRenderable
 
 ### `<Solid>`
 
-単色の塗り。
+単色の塗り。角丸・枠線・影も付けられます。
 
 | Prop | 型 | |
 | --- | --- | --- |
 | `color` | *signal* `CompositionColor` | `"#rgb"`・`"#rgba"`・`"#rrggbb"`・`"#rrggbbaa"`、または 0〜1 の `[r, g, b, a]`。 |
 | `x`, `y`, `width`, `height` | *signal* `number` | `<TextureView>` と同じ。 |
+| `borderRadius` | *signal* `number` | 角の丸み（論理ピクセル）。 |
+| `border` | *signal* `{ px, color }` | 矩形の内側に引く枠線。 |
+| `boxShadow` | *signal* `{ x?, y?, blur?, spread?, color }`、またはその配列 | 矩形の周りの影。CSS と同じく矩形の下には描かれず、先頭が一番上です。 |
+
+`color` を透明にすると枠線と影だけが残るので、選択枠になります。
+
+```tsx
+<Solid
+  x={rect.x - 6} y={rect.y - 6} width={rect.width + 12} height={rect.height + 12}
+  color="#00000000"
+  borderRadius={18}
+  border={{ px: 3, color: "#d0bcff" }}
+  boxShadow={{ blur: 24, color: "#d0bcff66" }}
+/>
+```
 
 ### `<Scene3D>`
 

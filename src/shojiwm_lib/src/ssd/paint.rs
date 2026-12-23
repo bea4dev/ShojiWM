@@ -193,6 +193,58 @@ impl PaintItem {
         matches!(self.program, PaintProgram::Custom(_))
     }
 
+    /// A box outside any layout (an output composition's `<Solid>`): `width` x
+    /// `height` physical pixels from the origin, with the same border and
+    /// radius on every side.
+    pub fn standalone_box(
+        size: (i32, i32),
+        scale: f64,
+        background: Color,
+        border: (i32, Color),
+        radius: i32,
+    ) -> Self {
+        let node = PxRect::new(0, 0, size.0.max(0), size.1.max(0));
+        let radius = clamp_radius(radius, node);
+        let width = border.0.clamp(0, (node.w.min(node.h) / 2).max(0));
+        let inner = PxRect::new(width, width, node.w - 2 * width, node.h - 2 * width);
+        Self {
+            program: PaintProgram::Box {
+                fill: background.a > 0,
+                border: width > 0 && border.1.a > 0,
+            },
+            geometry: PaintGeometry {
+                scale,
+                node,
+                draw: node,
+                border: [width; 4],
+                radius: [radius; 4],
+                padding: [0; 4],
+                content: inner,
+                inner,
+                inner_radius: [(radius - width).max(0); 4],
+                hole: false,
+                clip: None,
+                rounded_clip: None,
+            },
+            background,
+            border_colors: [border.1; 4],
+            opacity: 1.0,
+            uniforms: BTreeMap::new(),
+        }
+    }
+
+    /// The outer shadow `shadow` of a [`Self::standalone_box`].
+    pub fn standalone_shadow(&self, shadow: ShadowPx) -> Self {
+        let node = self.geometry.node;
+        let reach = shadow.spread + shadow.blur_extent();
+        let mut item = self.clone();
+        item.geometry.draw = node
+            .outset([reach; 4])
+            .translated(shadow.offset[0], shadow.offset[1]);
+        item.program = PaintProgram::Shadow(shadow);
+        item
+    }
+
     /// A rect, relative to `geometry.draw`, where a built-in program is known
     /// to output nothing: the box an outer shadow sits under, or the hollow
     /// middle of a border without a fill. Drawing skips it, so a window's

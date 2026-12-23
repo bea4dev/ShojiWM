@@ -62,12 +62,28 @@ A render texture drawn flat.
 
 ### `<Solid>`
 
-A solid fill.
+A solid fill, or a box with rounded corners, a border and shadows.
 
 | Prop | Type | |
 | --- | --- | --- |
 | `color` | *signal* `CompositionColor` | `"#rgb"`, `"#rgba"`, `"#rrggbb"`, `"#rrggbbaa"`, or `[r, g, b, a]` in 0 to 1. |
 | `x`, `y`, `width`, `height` | *signal* `number` | As for `<TextureView>`. |
+| `borderRadius` | *signal* `number` | Rounded corners, in logical pixels. |
+| `border` | *signal* `{ px, color }` | A border inside the rectangle. |
+| `boxShadow` | *signal* `{ x?, y?, blur?, spread?, color }` or an array of them | Shadows around the rectangle, as in CSS: never under it, the first on top. |
+
+With a transparent `color` only the border and the shadows show, which makes a
+selection frame:
+
+```tsx
+<Solid
+  x={rect.x - 6} y={rect.y - 6} width={rect.width + 12} height={rect.height + 12}
+  color="#00000000"
+  borderRadius={18}
+  border={{ px: 3, color: "#d0bcff" }}
+  boxShadow={{ blur: 24, color: "#d0bcff66" }}
+/>
+```
 
 ### `<Scene3D>`
 

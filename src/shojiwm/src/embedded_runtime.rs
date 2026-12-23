@@ -214,6 +214,17 @@ pub enum NativeInteractionRequest {
         #[serde(rename = "inputState", skip_serializing_if = "Option::is_none")]
         input_state: Option<std::collections::BTreeMap<String, RuntimeInputDeviceSnapshot>>,
     },
+    GesturePinch {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+        event: shojiwm_lib::ssd::GesturePinchEventSnapshot,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "displayState", skip_serializing_if = "Option::is_none")]
+        display_state: Option<std::collections::BTreeMap<String, WaylandOutputSnapshot>>,
+        #[serde(rename = "inputState", skip_serializing_if = "Option::is_none")]
+        input_state: Option<std::collections::BTreeMap<String, RuntimeInputDeviceSnapshot>>,
+    },
     PointerRegion {
         #[serde(rename = "requestId")]
         request_id: u64,
@@ -461,6 +472,7 @@ pub enum NativeInteractionKind {
     PointerMoveAsync,
     GestureSwipe,
     GestureSwipeAsync,
+    GesturePinch,
     PointerRegion,
     InputGrab,
     Dnd,
@@ -475,6 +487,7 @@ impl NativeInteractionKind {
             Self::PointerMoveAsync => "pointerMoveAsync",
             Self::GestureSwipe => "gestureSwipe",
             Self::GestureSwipeAsync => "gestureSwipeAsync",
+            Self::GesturePinch => "gesturePinch",
             Self::PointerRegion => "pointerRegion",
             Self::InputGrab => "inputGrab",
             Self::Dnd => "dnd",
@@ -2443,6 +2456,7 @@ fn native_interaction_kind(value: &str) -> Result<NativeInteractionKind, std::io
         "pointerMoveAsync" => Ok(NativeInteractionKind::PointerMoveAsync),
         "gestureSwipe" => Ok(NativeInteractionKind::GestureSwipe),
         "gestureSwipeAsync" => Ok(NativeInteractionKind::GestureSwipeAsync),
+        "gesturePinch" => Ok(NativeInteractionKind::GesturePinch),
         "pointerRegion" => Ok(NativeInteractionKind::PointerRegion),
         "inputGrab" => Ok(NativeInteractionKind::InputGrab),
         "dnd" => Ok(NativeInteractionKind::Dnd),

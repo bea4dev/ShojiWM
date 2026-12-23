@@ -338,9 +338,9 @@ COMPOSITOR.event.onPointerRegion((event) => {
 ## 入力グラブ
 
 `COMPOSITOR.input.grab(handlers)` は、返されたグラブを解放するまで入力をすべて
-受け取ります。キー・ポインタのボタン・スクロール・スワイプがクライアントではなく
+受け取ります。キー・ポインタのボタン・スクロール・スワイプ・ピンチがクライアントではなく
 ハンドラーに届きます。デフォルト設定の [Flip 3D](./default-config.md#flip-3d)
-スイッチャーのような、コンポジター自身が描くモーダルな UI のためのものです。
+スイッチャーや[オーバービュー](./default-config.md#オーバービュー)のような、コンポジター自身が描くモーダルな UI のためのものです。
 
 ```ts
 const grab = COMPOSITOR.input.grab({
@@ -352,6 +352,7 @@ const grab = COMPOSITOR.input.grab({
   onPointerButton(event) {},  // { button, buttonName: "left" | ..., state, position, outputName }
   onScroll(event) {},         // { deltaX, deltaY, discreteX, discreteY, source, position }
   onSwipe(event) {},          // GestureSwipeEvent
+  onPinch(event) {},          // GesturePinchEvent: { phase, fingers, scale, rotation, position, ... }
   onCancel(reason) {},        // "sessionLock" | "error" | "replaced"
 });
 ```
@@ -371,6 +372,11 @@ const grab = COMPOSITOR.input.grab({
   ホットリロード時です。壊れた設定でデスクトップを操作不能にしないためで、`onCancel` で
   通知されます（リロード時はその設定が消えるので通知はありません）。別のグラブを始めると
   現在のものは置き換えられ、その `onCancel` に `"replaced"` が届きます。
+- **ジェスチャーは始まった場所のものです。** グラブを始めた時点で進行中のスワイプや
+  ピンチは、指が離れるまで `onGestureSwipe` / `onGesturePinch` に届き続けます。グラブ中に
+  始まったものは、最後までグラブに届きます。
+- **タッチパッドから二本指が離れる**と、`source: "finger"` で両方の移動量が 0 の
+  `onScroll` がもう一度届きます。視点を慣性で滑らせ始める合図になります。
 - タッチ入力はグラブしません。
 
 ウィンドウを操作する呼び出し（`window.focus()`、ウィンドウマネージャー経由のアクティブ化）は
