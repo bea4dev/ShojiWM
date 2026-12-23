@@ -29,6 +29,7 @@ import type {
   ShaderUniformArrayValues,
   ShaderUniformMap,
   EffectAlphaMode,
+  EffectOptimizeOptions,
   EffectInvalidationPolicyHandle,
   EffectOutsets,
   LayerEffectHandle,
@@ -72,6 +73,13 @@ export interface CompileEffectOptions {
    * See {@link EffectAlphaMode}.
    */
   alpha?: EffectAlphaMode;
+  /**
+   * Overrides for ShojiWM's automatic shortcuts, for this effect only: effects inside `unit()`
+   * and `renderTo()` have their own. See {@link EffectOptimizeOptions}.
+   * ShojiWM が自動で行う処理の省略を、このエフェクトに限って明示的に指定します。`unit()` や
+   * `renderTo()` の中のエフェクトには、それぞれの指定が使われます。
+   */
+  optimize?: EffectOptimizeOptions;
 }
 
 export interface CompileWindowEffectOptions extends CompileEffectOptions {
@@ -704,6 +712,7 @@ export function compileEffect(
     },
     pipeline: options.pipeline,
     alpha: options.alpha ?? "opaque",
+    optimize: options.optimize,
   };
 }
 

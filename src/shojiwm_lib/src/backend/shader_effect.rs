@@ -2805,6 +2805,8 @@ thread_local! {
     /// Checked once per reload so that editing only a `.frag` file and reloading rebuilds the
     /// program, without a `stat` on every cache hit.
     static BUILT_SHADERS: RefCell<HashMap<String, BuiltShader>> = RefCell::new(HashMap::new());
+    /// By path: whether the shader, as last built, reads `tex` only at its own pixel.
+    static READS_INPUT_IN_PLACE: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     /// Set whenever a compile function hands out a stand-in program.
     static STAND_IN_SHADER_USED: Cell<bool> = const { Cell::new(false) };
     /// Nesting depth of `run_effect_pipeline` (sub-pipelines of `unit()` / `renderTo()`).
@@ -2868,6 +2870,32 @@ fn report_effect_error(message: String) {
         warn!(%message, "effect failed; continuing without it");
         EFFECT_ERRORS_DIRTY.with(|dirty| dirty.set(true));
     }
+}
+
+fn record_reads_input_in_place(path: &str, source: &str) {
+    let in_place = super::shader_sampling::reads_input_in_place(source);
+    READS_INPUT_IN_PLACE.with(|shaders| shaders.borrow_mut().insert(path.to_owned(), in_place));
+}
+
+/// Pipelines run exactly as written with `SHOJI_NO_EFFECT_SHORTCUTS` set, to tell whether a
+/// shortcut is behind a problem.
+pub(crate) fn effect_shortcuts_disabled() -> bool {
+    crate::env_flag!("SHOJI_NO_EFFECT_SHORTCUTS")
+}
+
+/// Whether `stage`, coming right after a reduced-resolution blur, takes the blur's texture as
+/// it is. A shader not built yet is unknown, so its first frame goes the long way.
+fn takes_low_resolution_input(stage: &ShaderStage, optimize: crate::ssd::EffectOptimize) -> bool {
+    !effect_shortcuts_disabled()
+        && optimize.low_resolution_input.unwrap_or_else(|| {
+            READS_INPUT_IN_PLACE.with(|shaders| {
+                shaders
+                    .borrow()
+                    .get(&stage.shader.path)
+                    .copied()
+                    .unwrap_or(false)
+            })
+        })
 }
 
 fn shader_file_stamp(path: &str) -> ShaderFileStamp {
@@ -2999,6 +3027,7 @@ pub(crate) fn compile_shader_or_fallback<P>(
                         },
                     )
                 });
+                record_reads_input_in_place(path, &source);
                 if FAILED_SHADERS
                     .with(|failed| failed.borrow_mut().remove(cache_key))
                     .is_some()
@@ -5177,7 +5206,7 @@ fn run_effect_pipeline_inner(
         ctx.size
     };
     // `current` always covers `current_size`, but may hold it at a lower resolution: before a
-    // leading reduced-resolution blur, and after a trailing one.
+    // leading reduced-resolution blur, and after one that is last or whose shader allows it.
     let mut current = if effect.input == EffectInput::Backdrop
         && finish_mode
             == (BackdropFinishMode::DeferToDisplay {
@@ -5258,9 +5287,15 @@ fn run_effect_pipeline_inner(
             EffectStage::DualKawaseBlur(blur) => {
                 let blurred =
                     apply_blur_stage(renderer, current, current_size, *blur, cache.as_deref_mut())?;
-                // The finish below, or the display draw, scales the last stage's output anyway.
-                let scaled_later = stage_index + 1 == effect.pipeline.len()
-                    && (effect.is_backdrop() || finish_mode != BackdropFinishMode::Materialize);
+                let scaled_later = match effect.pipeline.get(stage_index + 1) {
+                    // The finish below, or the display draw, scales the last stage's output anyway.
+                    None => effect.is_backdrop() || finish_mode != BackdropFinishMode::Materialize,
+                    // Draws at `current_size` whatever it reads from.
+                    Some(EffectStage::Shader(stage)) => {
+                        takes_low_resolution_input(stage, effect.optimize)
+                    }
+                    Some(_) => false,
+                };
                 if scaled_later {
                     blurred
                 } else {
@@ -5885,6 +5920,7 @@ fn apply_shader_input_stage(
         invalidate: EffectInvalidationPolicy::Always,
         pipeline: Vec::new(),
         alpha: crate::ssd::EffectAlphaMode::Opaque,
+        optimize: Default::default(),
     };
     let spec = ShaderEffectSpec {
         rect: Rectangle::new(Point::from((0, 0)), size.into()),
@@ -7151,6 +7187,7 @@ mod frame_rect_tests {
                 textures: Default::default(),
             })],
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         let size = (100, 50);
         let subject: GlesTexture = renderer
@@ -7239,6 +7276,7 @@ mod frame_rect_tests {
                 textures: Default::default(),
             })],
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         let size = (100, 50);
         let subject: GlesTexture = renderer
@@ -7293,6 +7331,7 @@ mod frame_rect_tests {
                 textures: Default::default(),
             })],
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         let size = (100, 50);
         let subject: GlesTexture = renderer
@@ -7421,6 +7460,7 @@ mod reduced_blur_tests {
             invalidate: EffectInvalidationPolicy::Always,
             pipeline,
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         }
     }
 
@@ -7572,6 +7612,136 @@ mod reduced_blur_tests {
             let (mean, max) = difference(&full, &reduced);
             assert!(mean < 0.5 && max < 4, "scale {scale}: {mean} {max}");
         }
+    }
+
+    /// Runs `shader` after a reduced blur on every setting of `lowResolutionInput`, twice so that
+    /// the automatic one knows the shader: `[off, automatic, on]`. `in_place` is what the
+    /// automatic one should decide.
+    fn low_resolution_inputs(
+        renderer: &mut GlesRenderer,
+        name: &str,
+        in_place: bool,
+        shader: &str,
+    ) -> [Vec<u8>; 3] {
+        let path = std::env::temp_dir().join(format!("shoji-{name}-{}.frag", std::process::id()));
+        fs::write(&path, shader).unwrap();
+        let source = backdrop(renderer);
+        // The masks bind the layer, which is opaque in some places only.
+        let mask = backdrop(renderer);
+        let region = content();
+        let outputs = [Some(false), None, Some(true)].map(|low_resolution_input| {
+            let mut effect = effect(
+                4,
+                2,
+                0.25,
+                vec![EffectStage::Shader(ShaderStage {
+                    shader: crate::ssd::ShaderModule {
+                        path: path.to_string_lossy().into_owned(),
+                    },
+                    uniforms: Default::default(),
+                    // Stages without textures of their own are drawn another way.
+                    textures: shader
+                        .contains("layer_mask")
+                        .then(|| {
+                            (
+                                "layer_mask".to_owned(),
+                                EffectInput::LayerSource(crate::ssd::WindowSourceInclude::Full),
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                })],
+            );
+            effect.optimize.low_resolution_input = low_resolution_input;
+            let mut cache = EffectPipelineCache::default();
+            let mut run = || {
+                cache.begin_frame();
+                apply_effect_pipeline_cached_with_layer_source_and_finish_mode(
+                    renderer,
+                    source.clone(),
+                    mask.clone(),
+                    0,
+                    SIZE,
+                    Some(region),
+                    Some((region.size.w as i32, region.size.h as i32)),
+                    &effect,
+                    EffectFrame::plain(None, 1.0),
+                    &mut cache,
+                    BackdropFinishMode::DeferToDisplay {
+                        reduced_backdrop: false,
+                    },
+                )
+                .unwrap()
+            };
+            run();
+            let texture = run();
+            let Some(EffectStage::Shader(stage)) = effect.pipeline.last() else {
+                unreachable!();
+            };
+            assert_eq!(
+                takes_low_resolution_input(stage, effect.optimize),
+                low_resolution_input.unwrap_or(in_place)
+            );
+            // The stage itself still draws every pixel.
+            assert_eq!(texture.size(), SIZE.into());
+            read(renderer, &texture)
+        });
+        fs::remove_file(path).unwrap();
+        outputs
+    }
+
+    #[test]
+    fn a_mask_or_fade_looks_the_same_from_a_low_resolution_input() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        for (name, shader) in [
+            (
+                "mask",
+                "uniform sampler2D layer_mask;\n\
+                 vec4 shader_main(EffectContext effect) {\n\
+                     float mask = texture2D(layer_mask, effect.texture_uv).g;\n\
+                     return texture2D(tex, effect.texture_uv) * mask;\n\
+                 }\n",
+            ),
+            (
+                "fade",
+                "vec4 shader_main(EffectContext effect) {\n\
+                     return texture2D(tex, effect.texture_uv) * 0.7;\n\
+                 }\n",
+            ),
+        ] {
+            let [off, automatic, on] = low_resolution_inputs(&mut renderer, name, true, shader);
+            assert_eq!(automatic, on, "{name}");
+            // Rounding only: to the very edges of the texture, and with the mask as sharp.
+            let (mean, max) = difference(&off, &automatic);
+            eprintln!("{name}: mean {mean:.4} max {max}");
+            assert!(max <= 1, "{name}: mean {mean} max {max}");
+        }
+    }
+
+    #[test]
+    fn a_shader_reading_elsewhere_keeps_its_full_resolution_input() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let [off, automatic, on] = low_resolution_inputs(
+            &mut renderer,
+            "elsewhere",
+            false,
+            "uniform sampler2D layer_mask;\n\
+             vec4 shader_main(EffectContext effect) {\n\
+                 vec2 px = 1.0 / effect.texture_size_phy_px;\n\
+                 vec4 here = texture2D(tex, effect.texture_uv + 0.3 * px);\n\
+                 vec4 there = texture2D(tex, effect.texture_uv - 0.3 * px);\n\
+                 return vec4(abs(here - there).rgb * 16.0, texture2D(layer_mask, effect.texture_uv).a);\n\
+             }\n",
+        );
+        assert_eq!(off, automatic);
+        // What there is to lose: this one can tell, so only the config may allow it.
+        assert_ne!(off, on);
     }
 
     /// When the pipeline fails, the unprocessed backdrop is shown: also from a small capture.

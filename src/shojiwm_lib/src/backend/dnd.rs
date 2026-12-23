@@ -952,6 +952,7 @@ mod tests {
                     textures: Default::default(),
                 })],
                 alpha: EffectAlphaMode::Preserve,
+                optimize: Default::default(),
             },
         }));
         effect.style = DecorationStyle {

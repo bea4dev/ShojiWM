@@ -4190,13 +4190,24 @@ fn custom_background_framebuffer_effect_elements_for_layer(
             hasher.finish()
         };
         if effect_state.cached_layer_source(signature).is_none() {
-            match capture_scene_texture_for_effect(
+            let uncopied = window_render::layer_surface_texture_as_captured(
                 renderer,
-                "winit-layer-behind-source",
-                layer_source_geo,
+                output,
+                layer_surface,
                 scale,
+                &slot.effect,
                 &scene,
-            ) {
+                layer_source_geo.size,
+            );
+            match uncopied.or_else(|| {
+                capture_scene_texture_for_effect(
+                    renderer,
+                    "winit-layer-behind-source",
+                    layer_source_geo,
+                    scale,
+                    &scene,
+                )
+            }) {
                 Some(texture) => effect_state.set_layer_source(signature, texture),
                 None => return Vec::new(),
             }

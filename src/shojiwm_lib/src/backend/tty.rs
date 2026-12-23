@@ -3208,6 +3208,7 @@ mod window_backdrop_effect_tests {
                     textures: Default::default(),
                 })],
                 alpha: EffectAlphaMode::Preserve,
+                optimize: Default::default(),
             },
             outsets: Default::default(),
             region: Default::default(),
@@ -12247,13 +12248,24 @@ fn custom_background_framebuffer_effect_elements_for_layer(
             hasher.finish()
         };
         if state.cached_layer_source(signature).is_none() {
-            match capture_scene_texture_for_effect(
+            let uncopied = window_render::layer_surface_texture_as_captured(
                 renderer,
-                "tty-layer-behind-source",
-                layer_source_geo,
+                output,
+                layer_surface,
                 scale,
+                &slot.effect,
                 &scene,
-            ) {
+                layer_source_geo.size,
+            );
+            match uncopied.or_else(|| {
+                capture_scene_texture_for_effect(
+                    renderer,
+                    "tty-layer-behind-source",
+                    layer_source_geo,
+                    scale,
+                    &scene,
+                )
+            }) {
                 Some(texture) => state.set_layer_source(signature, texture),
                 // Nothing to mask with yet (e.g. the first frame after the
                 // layer maps): skip the effect for this frame.

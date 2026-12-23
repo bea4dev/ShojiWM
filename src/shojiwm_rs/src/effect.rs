@@ -20,10 +20,10 @@ use std::collections::BTreeMap;
 
 use shojiwm_lib::ssd::{
     BackdropBlur, BlendMode, CompiledEffect, EffectAlphaMode, EffectDependency, EffectInput,
-    EffectInvalidationPolicy, EffectOutsets, EffectRegion, EffectStage, EffectStateResizePolicy,
-    EffectStateTexture, EffectStateTextureFormat, NoiseKind, NoiseStage, ShaderModule,
-    ShaderStage as CompiledShaderStage, ShaderUniformValue, WindowEffectConfig, WindowEffectSlot,
-    WindowSourceInclude,
+    EffectInvalidationPolicy, EffectOptimize, EffectOutsets, EffectRegion, EffectStage,
+    EffectStateResizePolicy, EffectStateTexture, EffectStateTextureFormat, NoiseKind, NoiseStage,
+    ShaderModule, ShaderStage as CompiledShaderStage, ShaderUniformValue, WindowEffectConfig,
+    WindowEffectSlot, WindowSourceInclude,
 };
 
 use crate::{
@@ -472,6 +472,7 @@ pub struct Effect {
     invalidate: Invalidate,
     pipeline: Vec<Stage>,
     alpha: EffectAlphaMode,
+    optimize: EffectOptimize,
 }
 
 impl Effect {
@@ -482,6 +483,7 @@ impl Effect {
             invalidate: Invalidate::on_source_damage_box(0),
             pipeline: Vec::new(),
             alpha: EffectAlphaMode::Opaque,
+            optimize: EffectOptimize::default(),
         }
     }
 
@@ -498,6 +500,14 @@ impl Effect {
     /// Keep the pipeline's alpha (`alpha: "preserve"`); default is opaque.
     pub fn preserve_alpha(mut self) -> Self {
         self.alpha = EffectAlphaMode::Preserve;
+        self
+    }
+
+    /// Whether a shader stage right after a blur with a reduced `scale` may get the blur's
+    /// small texture as `tex` (`optimize: { lowResolutionInput }`). Without this it does where
+    /// the result is the same apart from rounding.
+    pub fn low_resolution_input(mut self, allowed: bool) -> Self {
+        self.optimize.low_resolution_input = Some(allowed);
         self
     }
 
@@ -554,6 +564,7 @@ impl Effect {
                 .map(|(index, stage)| stage.compile(read, index))
                 .collect(),
             alpha: self.alpha,
+            optimize: self.optimize,
         }
     }
 
@@ -759,6 +770,9 @@ mod tests {
         assert!(effect.has_reactive_uniforms());
         let compiled = effect.compile();
         assert_eq!(compiled.capture_padding, 24);
+        assert_eq!(compiled.optimize.low_resolution_input, None);
+        let forced = effect.clone().low_resolution_input(true).compile();
+        assert_eq!(forced.optimize.low_resolution_input, Some(true));
         assert_eq!(
             compiled.blur_stage(),
             Some(BackdropBlur {

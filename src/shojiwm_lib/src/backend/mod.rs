@@ -20,6 +20,7 @@ pub mod paint;
 pub mod scene3d;
 pub mod screencopy_render;
 pub mod shader_effect;
+mod shader_sampling;
 pub mod signature;
 pub mod snapshot;
 pub mod text;

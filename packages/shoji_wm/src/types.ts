@@ -962,6 +962,37 @@ export type EffectStageHandle =
  */
 export type EffectAlphaMode = "opaque" | "preserve";
 
+/**
+ * How freely ShojiWM may process a pipeline in fewer steps than written. What is left out is
+ * decided automatically, only where the result stays the same apart from rounding.
+ * パイプラインを、書かれているより少ない手順で処理してよいかの指定です。省略した項目は、
+ * 丸め誤差を除いて結果が変わらない場合に限り、自動で適用されます。
+ */
+export interface EffectOptimizeOptions {
+  /**
+   * Whether a `shaderStage` right after a `dualKawaseBlur` with a reduced `scale` may get the
+   * blur's small texture as `tex`, instead of one scaled back up to full resolution first. The
+   * stage still draws every pixel, so masks and shapes in it stay as sharp.
+   *
+   * - omitted: used when the shader only reads `tex` as
+   *   `texture2D(tex, effect.texture_uv)`, which gives the same colors either way.
+   * - `true`: used for any shader. One that reads `tex` at other coordinates, such as a
+   *   distortion, may come out very slightly different.
+   * - `false`: never used.
+   *
+   * `scale` を下げた `dualKawaseBlur` の直後の `shaderStage` に、フル解像度へ拡大し直した
+   * 画像ではなく、ブラーの小さい画像をそのまま `tex` として渡してよいかどうかです。
+   * ステージ自体は全ピクセルを描くので、マスクや図形の輪郭は粗くなりません。
+   *
+   * - 省略: シェーダーが `tex` を `texture2D(tex, effect.texture_uv)` の形だけで読む場合に
+   *   使います。この場合、どちらの方法でも同じ色になります。
+   * - `true`: どのシェーダーでも使います。歪みのように `tex` を別の座標で読むシェーダーでは、
+   *   結果がごくわずかに変わることがあります。
+   * - `false`: 使いません。
+   */
+  lowResolutionInput?: boolean;
+}
+
 export interface CompiledEffectHandle {
   kind: "compiled-effect";
   input: EffectInputHandle;
@@ -975,6 +1006,8 @@ export interface CompiledEffectHandle {
   pipeline: EffectStageHandle[];
   /** Output alpha handling. Defaults to `"opaque"`. See {@link EffectAlphaMode}. */
   alpha?: EffectAlphaMode;
+  /** See {@link EffectOptimizeOptions}. */
+  optimize?: EffectOptimizeOptions;
 }
 
 export interface WindowSourceHandle {

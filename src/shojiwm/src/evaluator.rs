@@ -9716,6 +9716,7 @@ COMPOSITOR.event.onPointerMoveAsync(() => {});
                 }),
             ],
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         let effects = WindowEffectConfig {
             behind: Some(WindowEffectSlot {
@@ -9737,6 +9738,7 @@ COMPOSITOR.event.onPointerMoveAsync(() => {});
             invalidate: EffectInvalidationPolicy::Always,
             pipeline: Vec::new(),
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         let slot = |input, region| {
             Some(WindowEffectSlot {

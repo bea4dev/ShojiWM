@@ -274,6 +274,7 @@ Options:
 | `pipeline` | stage array | Stages applied in order |
 | `invalidate` | policy | When to re-render (default: source damage with zero padding) |
 | `alpha` | `"opaque" \| "preserve"` | Final output-alpha policy (default `"opaque"`) |
+| `optimize` | `{ lowResolutionInput?: boolean }` | Overrides an [automatic shortcut](#a-shader-after-a-reduced-blur) (default: automatic) |
 | `outsets` | `EffectOutsets` | (window/layer/popup effects) render beyond the surface bounds |
 
 ### Sources
@@ -363,10 +364,51 @@ looks nearly the same as without `scale` and takes much less GPU time, which
 helps most for large blurs that move, such as whole-window backdrops on a
 high-refresh-rate monitor. The width of the blur does not depend on `scale`, so
 `radius` and `passes` need no adjustment. Only the blur is affected: the stages
-around it still receive and produce full-resolution textures. The gain is
-largest when the blur is the only stage; a stage after it needs the result
-scaled back up first. Values below `0.5` can make fine detail shimmer while it
-moves.
+around it still work at full resolution. The gain is largest when the blur is
+the only stage, or is followed by a [shader that can read its small
+result](#a-shader-after-a-reduced-blur); other stages need the result scaled back
+up first. Values below `0.5` can make fine detail shimmer while it moves.
+
+#### A shader after a reduced blur
+
+A `shaderStage` right after a `dualKawaseBlur` with a reduced `scale` can read the
+blur's small texture directly, which saves scaling it up to full resolution. The
+stage still draws every pixel, so masks and rounded corners stay as sharp, and
+`effect.texture_size_phy_px` and the other values are the same as ever.
+
+ShojiWM does this by itself when the shader reads `tex` only as
+`texture2D(tex, effect.texture_uv)`: the colors are then the same either way,
+apart from rounding. It looks for exactly that in the source, so a shader that
+changes `effect`, reads `tex` through a helper that takes coordinates, or
+contains a `#` directive gets the scaled-up texture. Set `optimize` to decide
+yourself:
+
+```ts
+compileLayerEffect({
+  input: backdropSource(),
+  pipeline: [
+    dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }),
+    shaderStage(loadShader('./shaders/refraction.frag')),
+  ],
+  optimize: { lowResolutionInput: true },
+});
+```
+
+| `lowResolutionInput` | Effect |
+| --- | --- |
+| omitted | Only for shaders where it makes no difference |
+| `true` | For any shader; one that reads `tex` at other coordinates may come out very slightly different |
+| `false` | Never |
+
+It applies to the shader stages of that effect, not to effects inside `unit()` or
+`renderTo()`, which have their own `optimize`. A `save()` or `blend()` right after
+the blur always gets the scaled-up texture.
+
+To check whether an automatic shortcut is behind a rendering problem, start the
+compositor with `SHOJI_NO_EFFECT_SHORTCUTS=1`: every pipeline then runs exactly
+as written, even with `lowResolutionInput: true`.
+
+#### Shader stages
 
 `shaderStage` takes a shader (a path, or a `loadShader(path)` handle) plus
 `uniforms` (numbers/colors passed to the shader) and `textures` (extra source

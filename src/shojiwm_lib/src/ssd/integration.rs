@@ -8515,6 +8515,7 @@ mod tests {
                     invalidate: crate::ssd::EffectInvalidationPolicy::Always,
                     pipeline: Vec::new(),
                     alpha: crate::ssd::EffectAlphaMode::Opaque,
+                    optimize: Default::default(),
                 },
             },
         ))
@@ -8689,6 +8690,7 @@ mod tests {
                     invalidate: crate::ssd::EffectInvalidationPolicy::Always,
                     pipeline: Vec::new(),
                     alpha: crate::ssd::EffectAlphaMode::Opaque,
+                    optimize: Default::default(),
                 },
             },
         ))
@@ -8771,6 +8773,7 @@ mod tests {
                     invalidate: crate::ssd::EffectInvalidationPolicy::Always,
                     pipeline: Vec::new(),
                     alpha: crate::ssd::EffectAlphaMode::Opaque,
+                    optimize: Default::default(),
                 },
             },
         ))
@@ -9088,6 +9091,7 @@ mod tests {
                 textures: std::collections::BTreeMap::new(),
             })],
             alpha: crate::ssd::EffectAlphaMode::Opaque,
+            optimize: Default::default(),
         };
         let mut root = DecorationNode::new(DecorationNodeKind::ShaderEffect(
             crate::ssd::ShaderEffectNode {
@@ -9204,6 +9208,7 @@ mod tests {
             invalidate: crate::ssd::EffectInvalidationPolicy::Always,
             pipeline: Vec::new(),
             alpha: crate::ssd::EffectAlphaMode::Opaque,
+            optimize: Default::default(),
         };
         let mut root = DecorationNode::new(DecorationNodeKind::ShaderEffect(
             crate::ssd::ShaderEffectNode {
@@ -9259,6 +9264,7 @@ mod tests {
                 textures: std::collections::BTreeMap::new(),
             })],
             alpha: crate::ssd::EffectAlphaMode::Opaque,
+            optimize: Default::default(),
         };
         let mut shader = DecorationNode::new(DecorationNodeKind::ShaderEffect(
             crate::ssd::ShaderEffectNode {

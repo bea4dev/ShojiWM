@@ -5,11 +5,11 @@ use super::{
     BorderStyle, BoxNode, BoxShadow, ButtonNode, Color, CompiledEffect,
     DecorationInteractionHandlers, DecorationNode, DecorationNodeKind,
     DecorationStateChangeHandler, DecorationStyle, Edges, EffectAlphaMode, EffectInput,
-    EffectInvalidationPolicy, EffectOutsets, EffectRegion, EffectStage, ImageNode, JustifyContent,
-    LabelNode, LayoutDirection, NodeTransform, NoiseKind, NoiseStage, Overflow, PaintShader,
-    PointerEvents, PopupAlign, PopupCollision, PopupDismissHandlers, PopupHandlers, PopupLayer,
-    PopupMode, PopupNode, PopupPlacement, PositionOffsets, ShaderEffectNode, ShaderModule,
-    ShaderStage, ShaderUniformValue, StylePosition, TextShadow, WindowAction,
+    EffectInvalidationPolicy, EffectOptimize, EffectOutsets, EffectRegion, EffectStage, ImageNode,
+    JustifyContent, LabelNode, LayoutDirection, NodeTransform, NoiseKind, NoiseStage, Overflow,
+    PaintShader, PointerEvents, PopupAlign, PopupCollision, PopupDismissHandlers, PopupHandlers,
+    PopupLayer, PopupMode, PopupNode, PopupPlacement, PositionOffsets, ShaderEffectNode,
+    ShaderModule, ShaderStage, ShaderUniformValue, StylePosition, TextShadow, WindowAction,
     WindowBorderInteraction, WindowEffectConfig, WindowEffectSlot, WindowResizeHitArea,
     WindowSourceInclude,
 };
@@ -223,6 +223,16 @@ pub struct WireCompiledEffect {
     /// See `EffectAlphaMode` for the semantics.
     #[serde(default)]
     pub alpha: Option<String>,
+    #[serde(default)]
+    pub optimize: Option<WireEffectOptimize>,
+}
+
+/// See `EffectOptimize`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireEffectOptimize {
+    #[serde(default)]
+    pub low_resolution_input: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -825,6 +835,9 @@ fn decode_compiled_effect(
         invalidate,
         pipeline: stages,
         alpha,
+        optimize: EffectOptimize {
+            low_resolution_input: value.optimize.unwrap_or_default().low_resolution_input,
+        },
     };
     validate_effect_state_descriptors(&effect)?;
     validate_conditional_render_to_names(&effect)?;
@@ -1917,6 +1930,31 @@ mod tests {
         );
         assert_eq!(reduced("", ""), None);
         assert_eq!(reduced(r#", "scale": 0.5, "passes": 0"#, ""), None);
+    }
+
+    #[test]
+    fn decode_low_resolution_input() {
+        let decode = |optimize: &str| {
+            let wire: WireCompiledEffect = serde_json::from_str(&format!(
+                r#"{{ "kind": "compiled-effect", "pipeline": [{{ "kind": "noise" }}]{optimize} }}"#
+            ))
+            .expect("effect should deserialize");
+            CompiledEffect::try_from(wire)
+                .expect("effect should decode")
+                .optimize
+                .low_resolution_input
+        };
+        assert_eq!(decode(""), None);
+        assert_eq!(decode(r#", "optimize": null"#), None);
+        assert_eq!(decode(r#", "optimize": {}"#), None);
+        assert_eq!(
+            decode(r#", "optimize": { "lowResolutionInput": true }"#),
+            Some(true)
+        );
+        assert_eq!(
+            decode(r#", "optimize": { "lowResolutionInput": false }"#),
+            Some(false)
+        );
     }
 
     #[test]

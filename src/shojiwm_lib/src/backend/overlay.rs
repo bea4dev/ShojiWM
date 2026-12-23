@@ -617,6 +617,7 @@ mod tests {
             invalidate: EffectInvalidationPolicy::OnSourceDamageBox { damage_padding: 0 },
             pipeline: vec![],
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         }
     }
 
@@ -927,6 +928,7 @@ mod tests {
             invalidate: EffectInvalidationPolicy::Always,
             pipeline: vec![],
             alpha: crate::ssd::EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         for persistent in [false, true] {
             let id = create(
@@ -1022,6 +1024,7 @@ mod tests {
             invalidate: EffectInvalidationPolicy::Always,
             pipeline: vec![],
             alpha: crate::ssd::EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         let id = create(
             &owner,

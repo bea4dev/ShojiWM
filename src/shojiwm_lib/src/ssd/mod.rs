@@ -1194,6 +1194,15 @@ pub enum EffectAlphaMode {
     Preserve,
 }
 
+/// How freely an effect's pipeline may be processed in fewer steps than written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EffectOptimize {
+    /// Whether a shader stage right after a reduced-resolution blur may get the blur's small
+    /// texture as `tex` instead of one scaled back up. `None` decides per shader: only where
+    /// the result is the same apart from rounding.
+    pub low_resolution_input: Option<bool>,
+}
+
 /// How the compositor treats the opaque region a client declared on its
 /// surface (`wl_surface.set_opaque_region`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -1232,6 +1241,7 @@ pub struct CompiledEffect {
     /// layer source is referenced): implicit switching would silently change
     /// edge-artifact handling the moment a texture input is added.
     pub alpha: EffectAlphaMode,
+    pub optimize: EffectOptimize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1397,6 +1407,18 @@ impl CompiledEffect {
                 }
                 EffectStage::Unit(effect) => effect.uses_layer_source_input(),
                 EffectStage::RenderTo { effect, .. } => effect.uses_layer_source_input(),
+                _ => false,
+            })
+    }
+
+    /// Whether some pipeline in here starts from the layer itself, rather than only binding it
+    /// to a shader stage.
+    pub fn starts_from_layer_source(&self) -> bool {
+        matches!(self.input, EffectInput::LayerSource(_))
+            || self.pipeline.iter().any(|stage| match stage {
+                EffectStage::Unit(effect) | EffectStage::RenderTo { effect, .. } => {
+                    effect.starts_from_layer_source()
+                }
                 _ => false,
             })
     }
@@ -4115,6 +4137,7 @@ mod tests {
                 invalidate: EffectInvalidationPolicy::Always,
                 pipeline: Vec::new(),
                 alpha: EffectAlphaMode::Opaque,
+                optimize: Default::default(),
             },
         }))
         .with_style(DecorationStyle {
@@ -4223,6 +4246,7 @@ mod tests {
                 invalidate: EffectInvalidationPolicy::Always,
                 pipeline: Vec::new(),
                 alpha: EffectAlphaMode::Opaque,
+                optimize: Default::default(),
             },
         }))
         .with_style(DecorationStyle {
@@ -5448,6 +5472,7 @@ mod tests {
                 invalidate: EffectInvalidationPolicy::Always,
                 pipeline: Vec::new(),
                 alpha: EffectAlphaMode::Opaque,
+                optimize: Default::default(),
             },
             direction: LayoutDirection::Row,
         }))
@@ -5673,6 +5698,7 @@ mod tests {
                 },
             ],
             alpha: EffectAlphaMode::Opaque,
+            optimize: Default::default(),
         };
         assert!(backdrop.supports_framebuffer_backdrop());
 
@@ -5686,8 +5712,10 @@ mod tests {
                 invalidate: EffectInvalidationPolicy::Always,
                 pipeline: Vec::new(),
                 alpha: EffectAlphaMode::Opaque,
+                optimize: Default::default(),
             }))],
             alpha: EffectAlphaMode::Opaque,
+            optimize: Default::default(),
         };
         assert!(!xray.supports_framebuffer_backdrop());
 
@@ -5701,6 +5729,7 @@ mod tests {
                 alpha: 1.0,
             }],
             alpha: EffectAlphaMode::Opaque,
+            optimize: Default::default(),
         };
         assert!(!window_source.supports_framebuffer_backdrop());
 
@@ -5719,6 +5748,7 @@ mod tests {
                 )]),
             })],
             alpha: EffectAlphaMode::Opaque,
+            optimize: Default::default(),
         };
         assert!(layer_mask.uses_backdrop_input());
         assert!(layer_mask.uses_layer_source_input());
@@ -5739,6 +5769,7 @@ mod tests {
                 )]),
             })],
             alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
         };
         assert!(!popup_mask.supports_framebuffer_backdrop());
         assert!(popup_mask.supports_popup_framebuffer_backdrop());

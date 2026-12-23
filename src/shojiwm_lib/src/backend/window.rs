@@ -14,27 +14,34 @@ type PopupRenderGroups<R> = Vec<(
 )>;
 
 use smithay::{
-    backend::renderer::{
-        ImportAll, Renderer,
-        element::{
-            AsRenderElements, Element, Id, Kind,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+    backend::{
+        allocator::{Buffer as _, Fourcc},
+        renderer::{
+            ImportAll, Renderer, Texture as _,
+            element::{
+                AsRenderElements, Element, Id, Kind,
+                surface::{
+                    WaylandSurfaceRenderElement, WaylandSurfaceTexture,
+                    render_elements_from_surface_tree,
+                },
+            },
+            gles::{GlesRenderer, GlesTexture},
+            utils::with_renderer_surface_state,
         },
-        gles::GlesRenderer,
-        utils::with_renderer_surface_state,
     },
     desktop::{
         LayerSurface, PopupManager, Window, WindowSurface, layer_map_for_output,
         utils::bbox_from_surface_tree,
     },
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Logical, Physical, Point, Rectangle, Scale},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         background_effect::BackgroundEffectSurfaceCachedState,
         compositor::{
             RectangleKind, RegionAttributes, SurfaceAttributes, TraversalAction, with_states,
             with_surface_tree_downward,
         },
+        dmabuf::get_dmabuf,
         session_lock::LockSurface,
         shell::wlr_layer::Layer as WlrLayer,
         shell::xdg::XdgToplevelSurfaceData,
@@ -553,6 +560,54 @@ where
             )
         })
         .collect()
+}
+
+/// The texture a layer surface is drawn from, when a capture of the surface would only be a
+/// pixel-for-pixel copy of it. `scene` is what the capture would draw, over `size`.
+///
+/// Limited to GPU buffers with alpha: those come out of a capture exactly as they are. An
+/// effect that starts from the layer may change how its texture is sampled, so it gets a copy.
+pub fn layer_surface_texture_as_captured<E: Element>(
+    renderer: &mut GlesRenderer,
+    output: &smithay::output::Output,
+    layer_surface: &LayerSurface,
+    scale: Scale<f64>,
+    effect: &crate::ssd::CompiledEffect,
+    scene: &[E],
+    size: Size<i32, Logical>,
+) -> Option<GlesTexture> {
+    if crate::backend::shader_effect::effect_shortcuts_disabled()
+        || effect.starts_from_layer_source()
+    {
+        return None;
+    }
+    let capture_size =
+        crate::backend::visual::logical_size_to_physical_buffer_size(size.w, size.h, scale);
+    let [captured] = scene else {
+        return None;
+    };
+    let elements = layer_surface_root_elements(renderer, output, layer_surface, scale, 1.0);
+    let [element] = elements.as_slice() else {
+        return None;
+    };
+    let WaylandSurfaceTexture::Texture(texture) = element.texture() else {
+        return None;
+    };
+    let dmabuf = get_dmabuf(element.buffer()).ok()?;
+    let format = dmabuf.format();
+    let unchanged = captured.geometry(scale) == Rectangle::from_size(capture_size.into())
+        && captured.alpha() == 1.0
+        && element.src() == Rectangle::from_size(texture.size().to_f64())
+        && element.transform() == Transform::Normal
+        && (texture.size().w, texture.size().h) == capture_size
+        && !texture.is_y_inverted()
+        && matches!(format.code, Fourcc::Argb8888 | Fourcc::Abgr8888)
+        // Others are imported as external textures, which stages cannot sample.
+        && renderer
+            .egl_context()
+            .dmabuf_render_formats()
+            .contains(&format);
+    unchanged.then(|| texture.clone())
 }
 
 /// Per-popup element groups of a layer surface's xdg_popups, front-to-back in
