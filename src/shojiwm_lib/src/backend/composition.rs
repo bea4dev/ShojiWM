@@ -15,6 +15,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use smithay::{
@@ -158,7 +159,59 @@ pub struct Scene3dSpec {
     /// Multisampled edges (4x MSAA where the GPU supports it).
     #[serde(default = "yes")]
     pub antialias: bool,
+    #[serde(default)]
+    pub optimize: Scene3dOptimize,
     pub objects: Vec<Object3d>,
+}
+
+/// Shortcuts the compositor may take when it draws a 3D scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scene3dOptimize {
+    /// Whether opaque texels are drawn front to back, so ones hidden behind
+    /// others are skipped before their texture is read.
+    #[serde(default)]
+    pub front_to_back: FrontToBack,
+}
+
+/// See [`Scene3dOptimize::front_to_back`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize)]
+#[serde(try_from = "WireFrontToBack")]
+pub enum FrontToBack {
+    /// As far as the scene's planes allow it with the same result.
+    #[default]
+    Auto,
+    /// For any scene.
+    Always,
+    Never,
+}
+
+impl From<bool> for FrontToBack {
+    fn from(allowed: bool) -> Self {
+        if allowed { Self::Always } else { Self::Never }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum WireFrontToBack {
+    Allowed(bool),
+    /// "auto"
+    Mode(String),
+}
+
+impl TryFrom<WireFrontToBack> for FrontToBack {
+    type Error = String;
+
+    fn try_from(value: WireFrontToBack) -> Result<Self, String> {
+        match value {
+            WireFrontToBack::Allowed(allowed) => Ok(allowed.into()),
+            WireFrontToBack::Mode(mode) if mode == "auto" => Ok(Self::Auto),
+            WireFrontToBack::Mode(mode) => Err(format!(
+                "frontToBack must be true, false or \"auto\", not {mode:?}"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -681,8 +734,12 @@ pub trait CompositionScene {
     }
 
     /// Damage-only elements for changes the content elements do not carry
-    /// themselves (decoration updates), for a render texture.
-    fn offscreen_damage(&mut self, _ctx: &SceneContext) -> Vec<Self::Element> {
+    /// themselves (decoration updates), for a render texture showing `nodes`.
+    fn offscreen_damage(
+        &mut self,
+        _ctx: &SceneContext,
+        _nodes: &[CompositionNode],
+    ) -> Vec<Self::Element> {
         Vec::new()
     }
 
@@ -803,6 +860,38 @@ fn merge_presented_state(into: &mut RenderElementStates, id: Id, state: RenderEl
         .or_insert(state);
 }
 
+/// How long a texture the plan stopped using is kept while the plan still has
+/// others. A window switcher drops the cards that leave the screen and brings
+/// them back when flipping on; allocating a window-sized texture again takes
+/// a good part of a frame.
+const UNUSED_TEXTURE_LINGER: Duration = Duration::from_secs(5);
+/// How many outputs' worth of pixels those kept textures may hold together.
+const UNUSED_TEXTURE_OUTPUTS: usize = 8;
+
+/// The textures to keep of `textures`: `(key, unused since, pixels)`. Without
+/// textures `in_use` nothing is kept, so a closed effect holds no memory.
+fn lingering_textures<'a>(
+    in_use: bool,
+    now: Instant,
+    pixel_budget: usize,
+    unused: impl IntoIterator<Item = (&'a str, Instant, usize)>,
+) -> HashSet<String> {
+    let mut unused: Vec<_> = unused
+        .into_iter()
+        .filter(|(_, since, _)| in_use && now.duration_since(*since) < UNUSED_TEXTURE_LINGER)
+        .collect();
+    unused.sort_by_key(|(_, since, _)| std::cmp::Reverse(*since));
+    let mut pixels = 0;
+    unused
+        .into_iter()
+        .take_while(|(_, _, size)| {
+            pixels += size;
+            pixels <= pixel_budget
+        })
+        .map(|(key, _, _)| key.to_owned())
+        .collect()
+}
+
 /// GPU state that lives across frames for one output's plan.
 #[derive(Default)]
 pub struct CompositionTargets {
@@ -886,9 +975,26 @@ impl<'p> Builder<'p> {
     ) -> Result<BuiltScene<S::Element>, Box<dyn std::error::Error>> {
         let plan = self.plan;
         let mut built = self.build_nodes(scene, targets, ctx, &plan.nodes, "root")?;
+        let now = Instant::now();
+        for (key, target) in &mut targets.textures {
+            if !self.seen_textures.contains(key) {
+                target.unused_since.get_or_insert(now);
+            }
+        }
+        let output_size = ctx.output_geo.size.to_f64().to_physical(ctx.scale);
+        let kept = lingering_textures(
+            !self.seen_textures.is_empty(),
+            now,
+            (output_size.w * output_size.h) as usize * UNUSED_TEXTURE_OUTPUTS,
+            targets.textures.iter().filter_map(|(key, target)| {
+                let size = target.texture.size();
+                let pixels = size.w as usize * size.h as usize;
+                Some((key.as_str(), target.unused_since?, pixels))
+            }),
+        );
         targets
             .textures
-            .retain(|key, _| self.seen_textures.contains(key));
+            .retain(|key, target| target.unused_since.is_none() || kept.contains(key));
         targets
             .scenes
             .retain(|key, _| self.seen_scenes.contains(key));
@@ -1234,7 +1340,7 @@ impl<'p> Builder<'p> {
                 return Err(error);
             }
         };
-        elements.splice(0..0, scene.offscreen_damage(&child));
+        elements.splice(0..0, scene.offscreen_damage(&child, &spec.nodes));
         let existing = targets.textures.remove(&spec.key);
         let result = {
             timescope::scope!("composition texture target render");
@@ -1315,6 +1421,8 @@ pub struct TextureTarget {
     /// Bumped whenever the pixels change.
     pub generation: u64,
     states: RenderElementStates,
+    /// Since when the plan does not use the texture; what it shows is stale.
+    unused_since: Option<Instant>,
 }
 
 impl TextureTarget {
@@ -1336,9 +1444,13 @@ impl TextureTarget {
                 )
         });
         // The texture keeps what the previous render left in it, so a reused
-        // target redraws only the damage since then (age 1).
+        // target redraws only the damage since then (age 1). One the plan did
+        // not use for a while missed damage: it redraws completely (age 0).
         let (mut target, age) = match reusable {
-            Some(target) => (target, 1),
+            Some(mut target) => {
+                let age = usize::from(target.unused_since.take().is_none());
+                (target, age)
+            }
             None => (
                 TextureTarget {
                     context: renderer.context_id(),
@@ -1352,6 +1464,7 @@ impl TextureTarget {
                     damage: Arc::new(Mutex::new(DamageBag::new(4))),
                     generation: 0,
                     states: RenderElementStates::default(),
+                    unused_since: None,
                 },
                 0,
             ),
@@ -1470,6 +1583,7 @@ mod tests {
         match &plan.nodes[3] {
             CompositionNode::Scene3d(scene) => {
                 assert!(scene.antialias);
+                assert_eq!(scene.optimize.front_to_back, FrontToBack::Auto);
                 assert!(matches!(
                     scene.objects[0],
                     Object3d::Plane { double_sided: false, opacity, model, .. }
@@ -1479,6 +1593,48 @@ mod tests {
             other => panic!("unexpected node {other:?}"),
         }
         assert_eq!(plan.selected_window_ids(), HashSet::from(["w1".to_owned()]));
+    }
+
+    #[test]
+    fn front_to_back_is_a_switch_or_auto() {
+        let parse = |optimize: &str| {
+            serde_json::from_str::<Scene3dOptimize>(optimize).map(|value| value.front_to_back)
+        };
+        assert_eq!(parse("{}").unwrap(), FrontToBack::Auto);
+        for (value, expected) in [
+            ("\"auto\"", FrontToBack::Auto),
+            ("true", FrontToBack::Always),
+            ("false", FrontToBack::Never),
+        ] {
+            let optimize = format!("{{\"frontToBack\": {value}}}");
+            assert_eq!(parse(&optimize).unwrap(), expected);
+        }
+        assert!(parse("{\"frontToBack\": \"always\"}").is_err());
+        assert!(parse("{\"frontToBack\": 1}").is_err());
+    }
+
+    #[test]
+    fn unused_textures_stay_a_while_within_a_budget() {
+        let start = Instant::now();
+        let after = |seconds: u64| start + Duration::from_secs(seconds);
+        let unused = [
+            ("old", start, 10),
+            ("new", after(2), 10),
+            ("newer", after(3), 10),
+        ];
+        let kept = |in_use, now, budget| {
+            let mut kept: Vec<_> = lingering_textures(in_use, now, budget, unused)
+                .into_iter()
+                .collect();
+            kept.sort();
+            kept
+        };
+        assert_eq!(kept(true, after(3), 100), ["new", "newer", "old"]);
+        assert_eq!(kept(true, after(5), 100), ["new", "newer"]);
+        // The ones used last are the likeliest to come back.
+        assert_eq!(kept(true, after(3), 25), ["new", "newer"]);
+        assert!(kept(true, after(60), 100).is_empty());
+        assert!(kept(false, after(3), 100).is_empty());
     }
 
     #[test]

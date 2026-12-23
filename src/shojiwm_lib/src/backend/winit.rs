@@ -1125,7 +1125,7 @@ pub fn init_winit(
                             .collect();
                         let mut extra_damage = state.pending_decoration_damage.clone();
                         if state.take_full_damage(&output.name()) {
-                            extra_damage.push(crate::ssd::LogicalRect::new(
+                            extra_damage.add(crate::ssd::LogicalRect::new(
                                 output_geo.loc.x,
                                 output_geo.loc.y,
                                 output_geo.size.w,
@@ -1234,7 +1234,7 @@ pub fn init_winit(
 
                         let mut content_elements: Vec<WinitRenderElements> = Vec::new();
                         content_elements.extend(
-                            damage::elements_for_output(&extra_damage, output_geo)
+                            damage::elements_for_output(extra_damage.rects(), output_geo)
                                 .into_iter()
                                 .map(WinitRenderElements::Damage),
                         );
@@ -5097,7 +5097,7 @@ struct WinitScene<'a> {
     /// Every window, top to bottom, for plans that pick windows by id.
     all_windows_top_to_bottom: &'a [(smithay::desktop::Window, Option<crate::ssd::LogicalRect>)],
     fullscreen_window: Option<&'a smithay::desktop::Window>,
-    extra_damage: &'a mut Vec<crate::ssd::LogicalRect>,
+    extra_damage: &'a mut crate::backend::damage::PendingDamage,
     /// Windows a plan picked by id this frame; they get frame callbacks.
     composition_windows: &'a mut std::collections::HashSet<String>,
 }
@@ -5311,8 +5311,9 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
     fn offscreen_damage(
         &mut self,
         ctx: &crate::backend::composition::SceneContext,
+        nodes: &[crate::backend::composition::CompositionNode],
     ) -> Vec<WinitRenderElements> {
-        crate::backend::damage::elements_for_output(self.extra_damage, ctx.output_geo)
+        crate::backend::damage::elements_for_texture(self.extra_damage, nodes, ctx.output_geo)
             .into_iter()
             .map(WinitRenderElements::Damage)
             .collect()
@@ -5355,7 +5356,7 @@ fn winit_window_stack_elements(
     let renderer: &mut GlesRenderer = scene.renderer;
     let state: &mut ShojiWM = scene.state;
     let output: &Output = scene.output;
-    let extra_damage: &mut Vec<crate::ssd::LogicalRect> = scene.extra_damage;
+    let extra_damage: &mut crate::backend::damage::PendingDamage = scene.extra_damage;
     {
         for (_window_index, window) in windows_top_to_bottom.iter().enumerate() {
             // Fullscreen fast path: everything but the
@@ -5517,10 +5518,10 @@ fn winit_window_stack_elements(
                     || (use_full_window_snapshot && window_has_snapshot_damage))
                 && let Some(decoration) = state.window_decorations.get(window)
             {
-                extra_damage.push(transformed_root_rect(
-                    decoration.layout.root.rect,
-                    decoration.visual_transform,
-                ));
+                extra_damage.add_window(
+                    &decoration.snapshot.id,
+                    transformed_root_rect(decoration.layout.root.rect, decoration.visual_transform),
+                );
             }
             if !primary {
             } else if use_full_window_snapshot {

@@ -189,8 +189,11 @@ impl PointerGrab<ShojiWM> for MoveSurfaceGrab {
                     old_root.width,
                     old_root.height,
                 );
-                data.pending_decoration_damage.push(old_root);
-                data.pending_decoration_damage.push(new_root);
+                let window_id = &decoration.snapshot.id;
+                data.pending_decoration_damage
+                    .add_window(window_id, old_root);
+                data.pending_decoration_damage
+                    .add_window(window_id, new_root);
             }
 
             data.space

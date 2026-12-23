@@ -46,6 +46,10 @@ use crate::window_manager::{WINDOW_MANAGEMENT_EASING, WINDOW_STATE_MINIMIZED, Wi
 
 /// Opening and closing, in ms.
 const TRANSITION_MS: f64 = 450.0;
+/// How far opening and closing get in their first frame at most, in ms. The
+/// first frame takes far longer than the others (it draws a texture for every
+/// window); counting all of it would skip most of the motion.
+const FIRST_STEP_MAX_MS: f64 = 1000.0 / 60.0;
 /// The blur fading back in after closing, in ms.
 const BLUR_FADE_MS: f64 = 350.0;
 /// Room around each window's texture for its shadow (logical px).
@@ -461,8 +465,18 @@ impl WindowSwitcher {
         }
         let (relaid_out, dt) = {
             let mut s = session.borrow_mut();
-            let dt = s.last_tick_ms.map_or(0.0, |last| now_ms - last);
+            let mut dt = s.last_tick_ms.map_or(0.0, |last| now_ms - last);
             s.last_tick_ms = Some(now_ms);
+            if s.phase != Phase::Shown {
+                match s.phase_start_ms {
+                    None => s.phase_start_ms = Some(now_ms),
+                    Some(start) if s.progress == 0.0 && now_ms - start > FIRST_STEP_MAX_MS => {
+                        s.phase_start_ms = Some(now_ms - FIRST_STEP_MAX_MS);
+                        dt = dt.min(FIRST_STEP_MAX_MS);
+                    }
+                    Some(_) => {}
+                }
+            }
             let mut relaid_out = false;
             if s.move_progress < 1.0 {
                 s.move_progress = (s.move_progress + dt / RELAYOUT_MS).min(1.0);
@@ -479,7 +493,7 @@ impl WindowSwitcher {
         let (hand_off, moving) = {
             let mut s = session.borrow_mut();
             if s.phase != Phase::Shown {
-                let start = *s.phase_start_ms.get_or_insert(now_ms);
+                let start = s.phase_start_ms.unwrap_or(now_ms);
                 s.progress = ((now_ms - start) / TRANSITION_MS).min(1.0);
             }
             let selected = s.selected;
@@ -1126,8 +1140,14 @@ impl WindowSwitcher {
         let mut planes = self.departing_planes(&session);
         planes.extend(self.visible_planes(&session, &viewport));
         let name = self.0.layout.name();
-        let scene =
-            Scene3D::new(switcher_camera(width, height)).planes(planes.iter().map(|plane| {
+        // Every texture has a transparent margin around its window, so the planes
+        // have no visible edges to smooth; at 4K multisampling is half of what
+        // the switcher costs. `Auto` is the default; written out so that the
+        // shortcut is easy to notice.
+        let scene = Scene3D::new(switcher_camera(width, height))
+            .antialias(false)
+            .front_to_back(FrontToBack::Auto)
+            .planes(planes.iter().map(|plane| {
                 Plane::new(
                     &window_texture(name, plane.window, plane.rect, output),
                     plane.width,

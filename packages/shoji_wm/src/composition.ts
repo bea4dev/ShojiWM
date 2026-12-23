@@ -112,12 +112,43 @@ export interface SolidProps extends CompositionRect {
   color: MaybeSignal<CompositionColor>;
 }
 
+/**
+ * Shortcuts the compositor may take when it draws a `<Scene3D>`.
+ *
+ * `<Scene3D>` を描くときに、コンポジターが使ってよい近道です。
+ */
+export interface Scene3DOptimizeOptions {
+  /**
+   * Whether the opaque parts of planes are drawn front to back, so parts hidden behind other
+   * planes are skipped instead of drawn over. Saves the most where large planes overlap.
+   * Translucent parts are always blended back to front.
+   *
+   * - `"auto"` (default): as far as the result stays the same. Scenes whose planes cross or lie
+   *   on each other skip a little less.
+   * - `true`: skips as much as possible in any scene. Where a translucent part lies exactly on
+   *   another plane, it may disappear.
+   * - `false`: draws everything back to front.
+   *
+   * 板の不透明な部分を手前から順に描き、ほかの板に隠れる部分の描画を省いてよいかどうかです。
+   * 大きな板が重なる場面ほど効果があります。半透明の部分は常に奥から順に重ねます。
+   *
+   * - `"auto"`（デフォルト）: 結果が変わらない範囲で使います。板どうしが交差したり、同じ平面で
+   *   重なったりするシーンでは、省ける量が少し減ります。
+   * - `true`: どのシーンでも最大限に省きます。半透明の部分がほかの板とちょうど同じ平面にあると、
+   *   そこが消えることがあります。
+   * - `false`: 使いません。すべて奥から順に描きます。
+   */
+  frontToBack?: boolean | "auto";
+}
+
 export interface Scene3DProps extends CompositionRect {
   camera: MaybeSignal<Camera>;
   /** Default transparent. / 既定は透明。 */
   clearColor?: MaybeSignal<CompositionColor>;
   /** Multisampled edges (default true). / エッジのアンチエイリアス（既定 true）。 */
   antialias?: MaybeSignal<boolean>;
+  /** See {@link Scene3DOptimizeOptions}. */
+  optimize?: MaybeSignal<Scene3DOptimizeOptions>;
 
   children?: CompositionRenderable | CompositionRenderable[];
 }
@@ -485,6 +516,7 @@ export type WireCompositionNode =
       view: number[];
       clearColor: number[];
       antialias: boolean;
+      optimize?: Scene3DOptimizeOptions;
       objects: WirePlane[];
     };
 
@@ -556,6 +588,17 @@ function matrix(value: unknown, name: string): number[] {
     throw new TypeError(`${name} must be a 4x4 matrix of 16 finite numbers`);
   }
   return [...values];
+}
+
+function sceneOptimize(
+  value: Scene3DOptimizeOptions | undefined,
+): { optimize?: Scene3DOptimizeOptions } {
+  const frontToBack = value?.frontToBack;
+  if (frontToBack === undefined) return {};
+  if (typeof frontToBack !== "boolean" && frontToBack !== "auto") {
+    throw new TypeError('optimize.frontToBack must be true, false or "auto"');
+  }
+  return { optimize: { frontToBack } };
 }
 
 function rect(props: Record<string, unknown>): WireRect | undefined {
@@ -689,6 +732,7 @@ export function serializeOutputComposition(
             view: matrix(camera.view, "camera.view"),
             clearColor: clear === undefined ? [0, 0, 0, 0] : parseColor(clear),
             antialias: read(props.antialias as MaybeSignal<boolean> | undefined) ?? true,
+            ...sceneOptimize(read(props.optimize as MaybeSignal<Scene3DOptimizeOptions> | undefined)),
             objects,
           });
           break;

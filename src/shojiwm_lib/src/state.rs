@@ -400,7 +400,7 @@ pub struct ShojiWM {
     /// `layer_runtime_id`. A commit that moves or resizes the surface damages both
     /// rects instead of just what the client damaged.
     pub layer_source_rects: HashMap<String, LogicalRect>,
-    pub pending_decoration_damage: Vec<LogicalRect>,
+    pub pending_decoration_damage: crate::backend::damage::PendingDamage,
     pub config_runtime: RuntimeHandle,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
@@ -1993,7 +1993,7 @@ impl ShojiWM {
             lower_layer_source_damage: Vec::new(),
             upper_layer_source_damage: Vec::new(),
             layer_source_rects: HashMap::new(),
-            pending_decoration_damage: Vec::new(),
+            pending_decoration_damage: Default::default(),
             config_runtime,
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
@@ -4146,7 +4146,7 @@ impl ShojiWM {
 
         for output in self.space.outputs() {
             if let Some(geometry) = self.space.output_geometry(output) {
-                self.pending_decoration_damage.push(LogicalRect::new(
+                self.pending_decoration_damage.add(LogicalRect::new(
                     geometry.loc.x,
                     geometry.loc.y,
                     geometry.size.w,

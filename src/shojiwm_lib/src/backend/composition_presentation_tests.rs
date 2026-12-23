@@ -426,3 +426,89 @@ fn composition_gpu_preserves_live_source_visibility_across_cached_and_hidden_fra
         "removed composition must release source dependencies"
     );
 }
+
+/// A texture that leaves the plan and comes back shows what changed meanwhile,
+/// in the texture it had.
+#[test]
+#[ignore = "requires surfaceless EGL; renders only offscreen buffers"]
+fn composition_gpu_reuses_a_texture_that_comes_back() {
+    use smithay::backend::{
+        egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
+        renderer::ExportMem,
+    };
+    let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.unwrap();
+    let context = EGLContext::new(&display).unwrap();
+    let mut scene = GpuScene {
+        renderer: unsafe { GlesRenderer::new(context) }.unwrap(),
+        source: Id::new(),
+        source_commit: CommitCounter::default(),
+        color: [1.0, 0.0, 0.0, 1.0],
+        snapshot: None,
+        use_snapshot: false,
+    };
+    let plan = |shown: usize| -> OutputComposition {
+        serde_json::from_str(&format!(
+            r#"{{
+          "nodes": [{{"kind":"texture-view","texture":{shown}}}],
+          "textures":[{{"key":"a","width":16,"height":16,"nodes":[{{"kind":"windows"}}]}},
+            {{"key":"b","width":16,"height":16,"nodes":[{{"kind":"windows"}}]}}]
+        }}"#
+        ))
+        .unwrap()
+    };
+    let ctx = SceneContext {
+        output_geo: Rectangle::from_size((16, 16).into()),
+        scale: Scale::from(1.0),
+        primary: true,
+        scope: "test".into(),
+    };
+    let mut targets = CompositionTargets::default();
+    let mut build = |scene: &mut GpuScene, plan: &OutputComposition| {
+        Builder::new(plan, "test")
+            .build(scene, &mut targets, &ctx)
+            .unwrap();
+        let mut shown: Vec<_> = targets
+            .textures
+            .iter()
+            .map(|(key, target)| {
+                let map = scene
+                    .renderer
+                    .copy_texture(
+                        &target.texture,
+                        Rectangle::from_size((16, 16).into()),
+                        Fourcc::Abgr8888,
+                    )
+                    .unwrap();
+                let pixels = scene.renderer.map_texture(&map).unwrap();
+                let pixel: [u8; 4] = pixels[..4].try_into().unwrap();
+                (key.clone(), target.texture.tex_id(), pixel)
+            })
+            .collect();
+        shown.sort();
+        shown
+    };
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    let first = build(&mut scene, &plan(0));
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].2, RED);
+    let kept = build(&mut scene, &plan(1));
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    // While "a" is not shown its window changes, and "b" draws the change.
+    scene.color = [0.0, 1.0, 0.0, 1.0];
+    scene.source_commit.increment();
+    let changed = build(&mut scene, &plan(1));
+    assert_eq!((changed[0].2, changed[1].2), (RED, GREEN));
+    let back = build(&mut scene, &plan(0));
+    assert_eq!((back[0].1, back[0].2), (first[0].1, GREEN));
+    assert!(
+        build(
+            &mut scene,
+            &OutputComposition {
+                nodes: vec![],
+                textures: vec![]
+            }
+        )
+        .is_empty()
+    );
+}

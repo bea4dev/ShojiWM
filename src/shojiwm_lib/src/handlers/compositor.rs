@@ -805,15 +805,18 @@ impl CompositorHandler for ShojiWM {
                                 rect,
                             }),
                     );
-                // The surface elements carry the commit's own damage; repainting the
-                // whole frame here would redraw the window, and any blur under or over
-                // it, for every frame the client draws. Composition targets still
-                // take the whole frame.
+                // The surface elements carry the commit's own damage, in the output's frame
+                // and in composition textures alike; repainting the whole window here would
+                // redraw it, and any blur under or over it, for every frame the client
+                // draws. Only a scaled window in a texture is drawn from a snapshot, which
+                // does not report what changed in it.
                 if self.window_drawn_by_composition(&window)
                     && let Some(decoration) = self.window_decorations.get(&window)
+                    && (decoration.visual_transform.scale_x != 1.0
+                        || decoration.visual_transform.scale_y != 1.0)
                 {
                     self.pending_decoration_damage
-                        .push(decoration.layout.root.rect);
+                        .add_window(&snapshot.id, decoration.layout.root.rect);
                 }
                 if let Some(top) = window.toplevel() {
                     debug!(surface = ?top.wl_surface().id(), "toplevel commit matched mapped window");

@@ -5804,7 +5804,7 @@ fn render_surface(
             );
         }
         if state.take_full_damage(&output.name()) {
-            extra_damage.push(crate::ssd::LogicalRect::new(
+            extra_damage.add(crate::ssd::LogicalRect::new(
                 output_geo.loc.x,
                 output_geo.loc.y,
                 output_geo.size.w,
@@ -6229,7 +6229,7 @@ fn render_surface(
         // dropping these here is safe and keeps scanout steady.
         if fullscreen_window.is_none() {
             content_elements.extend(
-                damage::elements_for_output(&extra_damage, output_geo)
+                damage::elements_for_output(extra_damage.rects(), output_geo)
                     .into_iter()
                     .map(TtyRenderElements::Damage),
             );
@@ -14666,7 +14666,7 @@ pub fn refresh_tty_output_color_modes(state: &mut crate::state::ShojiWM) -> bool
             if let Some(geometry) = state.space.output_geometry(output) {
                 state
                     .pending_decoration_damage
-                    .push(crate::ssd::LogicalRect::new(
+                    .add(crate::ssd::LogicalRect::new(
                         geometry.loc.x,
                         geometry.loc.y,
                         geometry.size.w,
@@ -15260,7 +15260,7 @@ struct TtyScene<'a> {
     /// below it; the fast path's one, or one on an encoded output drawn
     /// through the normal path.
     fullscreen_stack_window: Option<&'a smithay::desktop::Window>,
-    extra_damage: &'a mut Vec<crate::ssd::LogicalRect>,
+    extra_damage: &'a mut crate::backend::damage::PendingDamage,
     newly_ready_initial_focus_window_ids: &'a mut Vec<String>,
     /// Windows a plan picked by id this frame; they get frame callbacks.
     composition_windows: &'a mut std::collections::HashSet<String>,
@@ -15486,8 +15486,9 @@ impl crate::backend::composition::CompositionScene for TtyScene<'_> {
     fn offscreen_damage(
         &mut self,
         ctx: &crate::backend::composition::SceneContext,
+        nodes: &[crate::backend::composition::CompositionNode],
     ) -> Vec<TtyRenderElements> {
-        damage::elements_for_output(self.extra_damage, ctx.output_geo)
+        damage::elements_for_texture(self.extra_damage, nodes, ctx.output_geo)
             .into_iter()
             .map(TtyRenderElements::Damage)
             .collect()
@@ -15606,7 +15607,7 @@ fn tty_window_stack_elements(
         snapshot_dirty_window_ids;
     let transform_snapshot_window_ids: &mut std::collections::HashSet<String> =
         transform_snapshot_window_ids;
-    let extra_damage: &mut Vec<crate::ssd::LogicalRect> = extra_damage;
+    let extra_damage: &mut crate::backend::damage::PendingDamage = extra_damage;
     let newly_ready_initial_focus_window_ids: &mut Vec<String> =
         newly_ready_initial_focus_window_ids;
     let spike_threshold_ms = *spike_threshold_ms;
@@ -15894,10 +15895,10 @@ fn tty_window_stack_elements(
                 if use_full_window_snapshot && window_has_snapshot_damage {
                     frame_had_transform_snapshot_damage = true;
                 }
-                extra_damage.push(transformed_root_rect(
-                    decoration.layout.root.rect,
-                    decoration.visual_transform,
-                ));
+                extra_damage.add_window(
+                    &decoration.snapshot.id,
+                    transformed_root_rect(decoration.layout.root.rect, decoration.visual_transform),
+                );
             }
             if !primary {
             } else if use_full_window_snapshot {

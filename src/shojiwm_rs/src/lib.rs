@@ -150,6 +150,7 @@ pub mod prelude {
         window::{AnimationMode, ManagedAnimation, Window, WindowStateKey},
         window_stack::{Placement, WindowStack},
     };
+    pub use shojiwm_lib::backend::composition::FrontToBack;
     pub use shojiwm_lib::ssd::{
         AlignItems, BlendMode, BoxShadow, Color, EffectRegion, ImageFit, JustifyContent,
         LowResolutionInput, Overflow, PointerEvents, PopupAlign, PopupCollision,

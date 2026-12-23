@@ -293,6 +293,7 @@ export type {
   TextureViewProps,
   SolidProps,
   Scene3DProps,
+  Scene3DOptimizeOptions,
   PlaneProps,
   RenderTexture,
   RenderTextureOptions,

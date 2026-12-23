@@ -12,6 +12,7 @@ use std::{
 };
 use tracing::{debug, info, trace, warn};
 
+use crate::backend::damage::PendingDamage;
 use crate::backend::paint::PaintElementState;
 use crate::backend::visual::RectSnapMode;
 use crate::backend::visual::{inverse_transform_point, transformed_root_rect};
@@ -1230,6 +1231,7 @@ impl ShojiWM {
             transformed_root_rect(decoration.layout.root.rect, decoration.visual_transform);
         push_damage_pair(
             &mut self.pending_decoration_damage,
+            &decoration.snapshot.id,
             Some(previous_root),
             next_root,
         );
@@ -1533,7 +1535,8 @@ impl ShojiWM {
                     closing.decoration.layout.root.rect,
                     closing.decoration.visual_transform,
                 );
-                self.pending_decoration_damage.push(stale_root);
+                self.pending_decoration_damage
+                    .add_window(window_id, stale_root);
             }
         }
         self.apply_runtime_window_actions(
@@ -2100,6 +2103,7 @@ impl ShojiWM {
         if previous_transform != closing.decoration.visual_transform || previous_root != next_root {
             push_damage_pair(
                 &mut self.pending_decoration_damage,
+                window_id,
                 Some(previous_root),
                 next_root,
             );
@@ -2123,6 +2127,7 @@ impl ShojiWM {
             if previous_transform != decoration.visual_transform || previous_root != next_root {
                 push_damage_pair(
                     &mut self.pending_decoration_damage,
+                    window_id,
                     Some(previous_root),
                     next_root,
                 );
@@ -2153,6 +2158,7 @@ impl ShojiWM {
             {
                 push_damage_pair(
                     &mut self.pending_decoration_damage,
+                    window_id,
                     Some(previous_root),
                     next_root,
                 );
@@ -2386,6 +2392,7 @@ impl ShojiWM {
                 if previous_transform != decoration.visual_transform || previous_root != next_root {
                     push_damage_pair(
                         &mut self.pending_decoration_damage,
+                        &window_id,
                         Some(previous_root),
                         next_root,
                     );
@@ -2444,6 +2451,7 @@ impl ShojiWM {
                 {
                     push_damage_pair(
                         &mut self.pending_decoration_damage,
+                        &window_id,
                         Some(previous_root),
                         next_root,
                     );
@@ -2737,7 +2745,7 @@ impl ShojiWM {
         self.live_window_snapshots.remove(window_id);
         self.live_window_snapshot_trackers.remove(window_id);
         if let Some(rect) = damage {
-            self.pending_decoration_damage.push(rect);
+            self.pending_decoration_damage.add_window(window_id, rect);
         }
         self.config_runtime.window_closed(window_id)
     }
@@ -3165,6 +3173,7 @@ impl ShojiWM {
                     let layout_ms = layout_started_at.elapsed().as_secs_f64() * 1000.0;
                     push_damage_pair(
                         &mut self.pending_decoration_damage,
+                        &snapshot.id,
                         previous_root,
                         transformed_root_rect(layout.root.rect, evaluation.transform),
                     );
@@ -3357,6 +3366,7 @@ impl ShojiWM {
                             transformed_root_rect(cached.layout.root.rect, cached.visual_transform);
                         push_damage_pair(
                             &mut self.pending_decoration_damage,
+                            &cached.snapshot.id,
                             Some(previous_root),
                             next_root,
                         );
@@ -3388,6 +3398,7 @@ impl ShojiWM {
                         cached.layout_scale = layout_scale;
                         push_damage_pair(
                             &mut self.pending_decoration_damage,
+                            &cached.snapshot.id,
                             Some(previous_root),
                             transformed_root_rect(cached.layout.root.rect, cached.visual_transform),
                         );
@@ -3728,6 +3739,7 @@ impl ShojiWM {
                             );
                             push_damage_pair(
                                 &mut self.pending_decoration_damage,
+                                &cached.snapshot.id,
                                 Some(previous_root),
                                 next_root,
                             );
@@ -3792,7 +3804,8 @@ impl ShojiWM {
                             let rendered_changed =
                                 update.rendered_changed || evaluation.window_effect_uniform_only;
                             if rendered_changed {
-                                self.pending_decoration_damage.extend(
+                                self.pending_decoration_damage.extend_window(
+                                    &cached.snapshot.id,
                                     update.damage_rects.into_iter().map(|rect| {
                                         transformed_root_rect(rect, cached.visual_transform)
                                     }),
@@ -4113,11 +4126,13 @@ impl ShojiWM {
                             {
                                 push_damage_pair(
                                     &mut self.pending_decoration_damage,
+                                    &cached.snapshot.id,
                                     Some(previous_root),
                                     next_root,
                                 );
                             } else if !dirty_node_ids.is_empty() {
-                                self.pending_decoration_damage.extend(
+                                self.pending_decoration_damage.extend_window(
+                                    &cached.snapshot.id,
                                     runtime_dirty_node_damage_rects(
                                         &previous_layout,
                                         previous_transform,
@@ -4127,8 +4142,9 @@ impl ShojiWM {
                                     ),
                                 );
                             } else {
-                                self.pending_decoration_damage
-                                    .extend(runtime_dirty_damage_rects(
+                                self.pending_decoration_damage.extend_window(
+                                    &cached.snapshot.id,
+                                    runtime_dirty_damage_rects(
                                         &previous_buffers,
                                         &cached.buffers,
                                         &previous_shader_buffers,
@@ -4137,7 +4153,8 @@ impl ShojiWM {
                                         &cached.text_buffers,
                                         &previous_icon_buffers,
                                         &cached.icon_buffers,
-                                    ));
+                                    ),
+                                );
                             }
                         }
                         let finalize_ms = finalize_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -4425,13 +4442,15 @@ impl ShojiWM {
                         );
                         push_damage_pair(
                             &mut self.pending_decoration_damage,
+                            &closing.decoration.snapshot.id,
                             Some(previous_root),
                             next_root,
                         );
                         if evaluation.next_poll_in_ms.is_none()
                             && closing.transform.opacity <= 0.001
                         {
-                            pending_finalize_close_damage.push(next_root);
+                            pending_finalize_close_damage
+                                .push((closing.decoration.snapshot.id.clone(), next_root));
                             pending_window_actions.push(crate::ssd::RuntimeWindowAction {
                                 window_id: window_id.clone(),
                                 action: crate::ssd::WaylandWindowAction::FinalizeClose,
@@ -4686,21 +4705,25 @@ impl ShojiWM {
                     if previous_transform != closing.transform || previous_root != next_root {
                         push_damage_pair(
                             &mut self.pending_decoration_damage,
+                            &closing.decoration.snapshot.id,
                             Some(previous_root),
                             next_root,
                         );
                     } else if !dirty_node_ids.is_empty() {
-                        self.pending_decoration_damage
-                            .extend(runtime_dirty_node_damage_rects(
+                        self.pending_decoration_damage.extend_window(
+                            &closing.decoration.snapshot.id,
+                            runtime_dirty_node_damage_rects(
                                 &previous_layout,
                                 previous_transform,
                                 &closing.decoration.layout,
                                 closing.transform,
                                 &dirty_node_ids,
-                            ));
+                            ),
+                        );
                     } else {
-                        self.pending_decoration_damage
-                            .extend(runtime_dirty_damage_rects(
+                        self.pending_decoration_damage.extend_window(
+                            &closing.decoration.snapshot.id,
+                            runtime_dirty_damage_rects(
                                 &previous_buffers,
                                 &closing.decoration.buffers,
                                 &previous_shader_buffers,
@@ -4709,7 +4732,8 @@ impl ShojiWM {
                                 &closing.decoration.text_buffers,
                                 &previous_icon_buffers,
                                 &closing.decoration.icon_buffers,
-                            ));
+                            ),
+                        );
                     }
                     if force_async_asset_refresh {
                         let order_map = build_render_order_map(&closing.decoration.layout);
@@ -4730,7 +4754,8 @@ impl ShojiWM {
                         );
                     }
                     if evaluation.next_poll_in_ms.is_none() && closing.transform.opacity <= 0.001 {
-                        pending_finalize_close_damage.push(next_root);
+                        pending_finalize_close_damage
+                            .push((closing.decoration.snapshot.id.clone(), next_root));
                         pending_window_actions.push(crate::ssd::RuntimeWindowAction {
                             window_id: window_id.clone(),
                             action: crate::ssd::WaylandWindowAction::FinalizeClose,
@@ -4814,9 +4839,8 @@ impl ShojiWM {
 
         let apply_updates_started_at = Instant::now();
         self.drain_runtime_host_messages();
-        if !pending_finalize_close_damage.is_empty() {
-            self.pending_decoration_damage
-                .extend(pending_finalize_close_damage);
+        for (window_id, rect) in pending_finalize_close_damage {
+            self.pending_decoration_damage.add_window(&window_id, rect);
         }
         if !pending_window_actions.is_empty() {
             self.apply_runtime_window_actions(pending_window_actions);
@@ -5209,18 +5233,24 @@ impl ShojiWM {
                     // The fractional shift moves rendering by at most one
                     // physical pixel; damage one logical pixel beyond both
                     // integer roots to cover it.
-                    self.pending_decoration_damage.push(LogicalRect::new(
-                        current_root.x - 1,
-                        current_root.y - 1,
-                        current_root.width + 2,
-                        current_root.height + 2,
-                    ));
-                    self.pending_decoration_damage.push(LogicalRect::new(
-                        desired_root.x - 1,
-                        desired_root.y - 1,
-                        desired_root.width + 2,
-                        desired_root.height + 2,
-                    ));
+                    self.pending_decoration_damage.add_window(
+                        &window_id,
+                        LogicalRect::new(
+                            current_root.x - 1,
+                            current_root.y - 1,
+                            current_root.width + 2,
+                            current_root.height + 2,
+                        ),
+                    );
+                    self.pending_decoration_damage.add_window(
+                        &window_id,
+                        LogicalRect::new(
+                            desired_root.x - 1,
+                            desired_root.y - 1,
+                            desired_root.width + 2,
+                            desired_root.height + 2,
+                        ),
+                    );
                     self.window_scene_generation = self.window_scene_generation.wrapping_add(1);
                     self.schedule_redraw();
                 }
@@ -5566,13 +5596,17 @@ impl ShojiWM {
                 }
             }
 
-            self.pending_decoration_damage.push(current_root);
-            self.pending_decoration_damage.push(LogicalRect::new(
-                desired_root.x,
-                desired_root.y,
-                desired_root.width,
-                desired_root.height,
-            ));
+            self.pending_decoration_damage
+                .add_window(&window_id, current_root);
+            self.pending_decoration_damage.add_window(
+                &window_id,
+                LogicalRect::new(
+                    desired_root.x,
+                    desired_root.y,
+                    desired_root.width,
+                    desired_root.height,
+                ),
+            );
             if size_changed || subpixel_size_changed {
                 self.snapshot_dirty_window_ids.insert(window_id);
             }
@@ -5724,6 +5758,7 @@ impl ShojiWM {
                 transformed_root_rect(closing.decoration.layout.root.rect, closing.transform);
             push_damage_pair(
                 &mut self.pending_decoration_damage,
+                &window_id,
                 Some(previous_root),
                 next_root,
             );
@@ -8261,16 +8296,17 @@ fn window_snapshot_requires_runtime_refresh(
 }
 
 fn push_damage_pair(
-    damage: &mut Vec<LogicalRect>,
+    damage: &mut PendingDamage,
+    window_id: &str,
     old_rect: Option<LogicalRect>,
     new_rect: LogicalRect,
 ) {
     if let Some(old_rect) = old_rect
         && old_rect != new_rect
     {
-        damage.push(old_rect);
+        damage.add_window(window_id, old_rect);
     }
-    damage.push(new_rect);
+    damage.add_window(window_id, new_rect);
 }
 
 fn runtime_dirty_damage_rects(

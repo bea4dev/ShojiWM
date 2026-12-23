@@ -66,6 +66,12 @@ import {
 
 /** Opening and closing, in ms. */
 const TRANSITION_MS = 450;
+/**
+ * How far opening and closing get in their first frame at most, in ms. The
+ * first frame takes far longer than the others (it draws a texture for every
+ * window); counting all of it would skip most of the motion.
+ */
+const FIRST_STEP_MAX_MS = 1000 / 60;
 /** The blur fading back in after closing, in ms. */
 const BLUR_FADE_MS = 350;
 /** Room around each window's texture for its shadow (logical px). */
@@ -390,11 +396,16 @@ export function createWindowSwitcher<State>(
       stopTicking(session);
       return;
     }
-    const dt = session.lastTickMs === null ? 0 : nowMs - session.lastTickMs;
+    let dt = session.lastTickMs === null ? 0 : nowMs - session.lastTickMs;
     session.lastTickMs = nowMs;
 
     if (session.phase !== "shown") {
-      session.phaseStartMs ??= nowMs;
+      if (session.phaseStartMs === null) {
+        session.phaseStartMs = nowMs;
+      } else if (session.progress === 0 && nowMs - session.phaseStartMs > FIRST_STEP_MAX_MS) {
+        session.phaseStartMs = nowMs - FIRST_STEP_MAX_MS;
+        dt = Math.min(dt, FIRST_STEP_MAX_MS);
+      }
       session.progress = Math.min(1, (nowMs - session.phaseStartMs) / TRANSITION_MS);
     }
     let moving = layout.tick?.(session.state, session.selected, dt) ?? false;
@@ -938,7 +949,16 @@ export function createWindowSwitcher<State>(
       <>
         <Layers layers={["background", "bottom"]} />
         <Solid color={[0, 0, 0, dimAlpha(session)]} />
-        <Scene3D camera={switcherCamera(width, height)}>
+        {/*
+          Every texture has a transparent margin around its window, so the planes have no
+          visible edges to smooth; at 4K multisampling is half of what the switcher costs.
+          "auto" is the default; written out so that the shortcut is easy to notice.
+        */}
+        <Scene3D
+          camera={switcherCamera(width, height)}
+          antialias={false}
+          optimize={{ frontToBack: "auto" }}
+        >
           {planes.map(({ window, rect, pose, planeWidth, planeHeight, transform }) => (
             <Plane
               texture={windowTexture(window, rect, output)}

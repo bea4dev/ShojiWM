@@ -49,7 +49,8 @@ use std::rc::Rc;
 
 use shojiwm_lib::{
     backend::composition::{
-        CompositionNode, Object3d, OutputComposition, RectF, Scene3dSpec, TextureSpec,
+        CompositionNode, FrontToBack, Object3d, OutputComposition, RectF, Scene3dOptimize,
+        Scene3dSpec, TextureSpec,
     },
     ssd::{Color, WaylandOutputSnapshot},
 };
@@ -313,6 +314,7 @@ pub struct Scene3D {
     rect: Option<CompositionRect>,
     clear_color: CompositionColor,
     antialias: bool,
+    optimize: Scene3dOptimize,
     planes: Vec<Plane>,
 }
 
@@ -323,6 +325,7 @@ impl Scene3D {
             rect: None,
             clear_color: CompositionColor::TRANSPARENT,
             antialias: true,
+            optimize: Scene3dOptimize::default(),
             planes: Vec::new(),
         }
     }
@@ -341,6 +344,15 @@ impl Scene3D {
     /// Multisampled edges (default true).
     pub fn antialias(mut self, antialias: bool) -> Self {
         self.antialias = antialias;
+        self
+    }
+
+    /// Whether the opaque parts of planes are drawn front to back, so parts
+    /// hidden behind other planes are skipped (`optimize: { frontToBack }`):
+    /// `true`, `false` or the default [`FrontToBack::Auto`], which does so as
+    /// far as the result stays the same.
+    pub fn front_to_back(mut self, mode: impl Into<FrontToBack>) -> Self {
+        self.optimize.front_to_back = mode.into();
         self
     }
 
@@ -961,6 +973,7 @@ impl PlanBuilder {
                     view: matrix(&scene.camera.view, "camera.view")?,
                     clear_color: scene.clear_color.premultiplied(),
                     antialias: scene.antialias,
+                    optimize: scene.optimize,
                     objects,
                 })
             }
