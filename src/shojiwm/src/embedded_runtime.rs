@@ -3241,6 +3241,8 @@ impl EmbeddedRuntime {
         let worker = match thread::Builder::new()
             .name("shoji-deno-runtime".to_owned())
             .spawn(move || {
+                // Frames wait for the config's answers.
+                shojiwm_lib::cpu_priority::raise_current_thread("config runtime");
                 let result = run_runtime(
                     bridge_id,
                     &script_path,

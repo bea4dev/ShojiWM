@@ -1,7 +1,7 @@
 #!/bin/sh
 # Start ShojiWM as a session.
 #
-# ShojiWM is installed with CAP_SYS_NICE so that its GPU work goes ahead of its clients'.
+# ShojiWM is installed with CAP_SYS_NICE so that its work goes ahead of its clients'.
 # A program started with a privilege loses the variables below, which the applications in
 # the session may need. They are passed on under another name, and ShojiWM puts them back
 # for the programs it starts.

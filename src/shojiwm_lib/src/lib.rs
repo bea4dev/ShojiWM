@@ -30,6 +30,7 @@ pub mod color;
 pub mod config;
 pub mod config_error;
 pub mod control_socket;
+pub mod cpu_priority;
 pub mod cursor;
 pub mod debug_backtrace;
 pub mod dnd;
@@ -163,6 +164,7 @@ fn run_with_args(
 
     info!(?backend, runtime = launcher.name(), "starting shoji_wm");
     let boot = RuntimeBoot::new(launcher, &args);
+    cpu_priority::raise_current_thread("main");
     let result = backend.run(boot);
     profiler::dump_if_enabled("shutdown");
     if let Err(error) = &result {

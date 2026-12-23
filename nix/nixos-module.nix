@@ -65,8 +65,8 @@ in
       default = true;
       description = ''
         Whether to start the ShojiWM session with the CAP_SYS_NICE capability, which lets
-        its GPU work go ahead of its clients'. Without it a busy client can make ShojiWM
-        drop frames. Programs started from ShojiWM do not get the capability.
+        its GPU work go ahead of its clients' and gives the threads that draw a frame
+        real-time CPU priority. Without it a busy client can make ShojiWM drop frames. Programs started from ShojiWM do not get the capability.
       '';
     };
 

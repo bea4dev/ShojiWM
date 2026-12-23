@@ -7,8 +7,9 @@
 //! capability on the binary (`dist/install.sh`), or as an ambient one through
 //! `security.wrappers` (the NixOS module). Not having it is fine, only slower.
 //!
-//! The capability stays permitted, for GPUs plugged in later, but is only effective
-//! while a context is created, and programs ShojiWM starts never inherit it.
+//! [`crate::cpu_priority`] uses the same capability. It stays permitted, for GPUs plugged
+//! in later and restarted config runtimes, but is only effective while it is needed, and
+//! programs ShojiWM starts never inherit it.
 
 use std::ffi::OsString;
 use std::io;

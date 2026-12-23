@@ -98,7 +98,7 @@ echo ">> installing compositor files (sudo)"
 sudo rm -rf /usr/lib/shojiwm
 sudo install -Dm755 "$SHOJI_BIN" /usr/bin/shoji_wm
 sudo install -Dm755 "$REPO_ROOT/dist/shojiwm-session" /usr/bin/shojiwm-session
-# Lets ShojiWM's GPU work go ahead of its clients'. Installing replaces the file and drops
+# Lets ShojiWM's GPU and CPU work go ahead of its clients'. Installing replaces the file and drops
 # the capability, so it is set every time. Only permitted (=p), which still starts where the
 # capability is unavailable; ShojiWM raises it when it needs it.
 if ! sudo setcap cap_sys_nice=p /usr/bin/shoji_wm; then
