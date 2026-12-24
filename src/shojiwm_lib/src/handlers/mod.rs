@@ -107,7 +107,7 @@ impl SeatHandler for ShojiWM {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let previous_owner = self.window_keyboard_focus_owner.clone();
         self.sync_window_keyboard_focus_from_surface(focused);
-        self.sync_pointer_constraint_with_keyboard_focus(focused);
+        self.queue_pointer_constraint_sync();
         self.keyboard_focus_moved(focused);
 
         // The TS runtime only observes focus through `isFocused` snapshot
