@@ -40,11 +40,17 @@ fn read_title_app_id(window: &Window) -> (String, String) {
 }
 
 impl ShojiWM {
+    /// Whether the window was announced (and maybe closed since): a window
+    /// is announced once.
+    pub fn foreign_toplevel_installed(&self, window: &Window) -> bool {
+        window.user_data().get::<ForeignToplevelHandle>().is_some()
+    }
+
     /// Create a foreign-toplevel handle for this window if one doesn't exist
     /// yet, advertising the initial title/app_id. Idempotent: extra calls are
     /// no-ops.
     pub fn install_foreign_toplevel(&mut self, window: &Window) {
-        if window.user_data().get::<ForeignToplevelHandle>().is_some() {
+        if self.foreign_toplevel_installed(window) {
             return;
         }
         let (title, app_id) = read_title_app_id(window);

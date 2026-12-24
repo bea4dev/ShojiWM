@@ -692,8 +692,9 @@ impl CompositorHandler for ShojiWM {
             self.keep_client_origin_across_geometry_change(&window);
             // A toplevel is announced on the foreign-toplevel protocols once it has a buffer,
             // not when its role is made: one that never shows anything (started hidden) is no
-            // window for a taskbar. Idempotent, so every commit of a shown window can ask.
-            if let Some(toplevel) = window.toplevel()
+            // window for a taskbar. Once announced, a commit costs no buffer lookup.
+            if !self.foreign_toplevel_installed(&window)
+                && let Some(toplevel) = window.toplevel()
                 && smithay::backend::renderer::utils::with_renderer_surface_state(
                     toplevel.wl_surface(),
                     |state| state.buffer().is_some(),
