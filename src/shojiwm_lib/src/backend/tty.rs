@@ -2164,7 +2164,9 @@ struct SentDmabufFeedback(std::cell::RefCell<Option<DmabufFeedback>>);
 
 /// Sends each surface of a tree whose primary scan-out output is `output` the feedback `select`
 /// picks, unless it is the one it was sent last. A surface on two outputs gets the feedback of
-/// its primary one only, as smithay's own walk filters it; else the two would take turns. smithay's `SurfaceDmabufFeedbackState::set_feedback` compares the format tables
+/// its primary one only, as smithay's own walk filters it; else the two would take turns.
+///
+/// smithay's `SurfaceDmabufFeedbackState::set_feedback` compares the format tables
 /// whenever the feedback is another `Arc`, and keeps its old one when they are equal: given an
 /// equal feedback on every frame, it compared the tables on every frame (about a tenth of the
 /// compositor's CPU, bea4dev/ShojiWM#185). The feedback kept here is the one just picked, so

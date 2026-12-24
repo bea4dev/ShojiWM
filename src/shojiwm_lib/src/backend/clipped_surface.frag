@@ -34,18 +34,18 @@ uniform vec2 mask_origin;
 uniform vec4 corner_radius;
 uniform float rect_bounds_enabled;
 uniform mat3 input_to_local;
-uniform vec2 sample_uv_tl;
-uniform vec2 sample_uv_br;
-uniform vec2 adjusted_sample_uv_br;
-uniform vec2 sample_buffer_size;
-uniform vec2 sample_uv_snap_axes;
-uniform float sample_uv_compensation_enabled;
-// Where the surface's own geometry lies in a larger drawn quad (a forced slot
-// that grew before the client's next buffer): buffer = quad * scale - offset,
-// in 0..1 coordinates. The buffer keeps its size; its edges fill the rest.
-uniform vec2 sample_fit_scale;
-uniform vec2 sample_fit_offset;
-uniform float sample_fit_enabled;
+// How the quad samples the buffer (`SampleMapping` in clipped_surface.rs):
+// texture coordinates = v_coords * sample_scale + sample_offset, moved to the
+// centre of their texel on sample_snap_axes, then clamped. The one affine map
+// keeps a grown slot from stretching the buffer and absorbs the pixel or two
+// the buffer is off the surface's rounded size, by repeating or dropping its
+// last texel rather than resampling it.
+uniform vec2 sample_scale;
+uniform vec2 sample_offset;
+uniform vec2 sample_snap_axes;
+uniform vec2 sample_texels;
+uniform vec2 sample_clamp_min;
+uniform vec2 sample_clamp_max;
 
 // Per-surface color management. Compositing happens on sRGB-encoded BT.709
 // values, so content tagged with any other transfer/primaries via
@@ -215,54 +215,18 @@ float rounded_alpha(vec2 coords, vec2 size) {
 }
 
 void main() {
-    vec2 sample_coords = v_coords;
-    vec2 original_range = max(sample_uv_br - sample_uv_tl, vec2(0.000001));
-    if (sample_fit_enabled > 0.5) {
-        vec2 quad_coords = (v_coords - sample_uv_tl) / original_range;
-        sample_coords = mix(
-            sample_uv_tl,
-            sample_uv_br,
-            quad_coords * sample_fit_scale - sample_fit_offset
-        );
-    }
-    if (sample_uv_compensation_enabled > 0.5) {
-        vec2 range_coords = (sample_coords - sample_uv_tl) / original_range;
-        sample_coords = mix(sample_uv_tl, adjusted_sample_uv_br, range_coords);
-
-        // Emulate nearest-neighbor with GL_CLAMP_TO_EDGE on the compensated
-        // axes.  Snapping both axes turns the untouched one into nearest-
-        // neighbor sampling too, which produces visible artifacts on fine
-        // content.
-        vec2 safe_buffer_size = max(sample_buffer_size, vec2(1.0));
-        vec2 texel_size = vec2(1.0) / safe_buffer_size;
-        // Clamp texel index to [0, N-1] so we never sample past the buffer
-        // edge (GL_REPEAT would wrap and show the opposite side).
-        vec2 texel_index = clamp(
-            floor(sample_coords * safe_buffer_size),
-            vec2(0.0),
-            safe_buffer_size - vec2(1.0)
-        );
-        vec2 snapped_coords = (texel_index + 0.5) * texel_size;
-        vec2 snap_axes = clamp(sample_uv_snap_axes, vec2(0.0), vec2(1.0));
-        sample_coords = mix(sample_coords, snapped_coords, snap_axes);
-        // Clamp to the first/last texel centers to emulate GL_CLAMP_TO_EDGE.
-        vec2 min_coords = mix(vec2(0.0), texel_size * 0.5, snap_axes);
-        vec2 max_coords = mix(
-            vec2(1.0),
-            sample_uv_br - texel_size * 0.5,
-            snap_axes
-        );
-        sample_coords = clamp(sample_coords, min_coords, max_coords);
-    }
-    if (sample_fit_enabled > 0.5) {
-        // Past the buffer: its edge texels, not the opposite side or a blend.
-        vec2 half_texel = vec2(0.5) / max(sample_buffer_size, vec2(1.0));
-        sample_coords = clamp(
-            sample_coords,
-            sample_uv_tl + half_texel,
-            sample_uv_br - half_texel
-        );
-    }
+    vec2 sample_coords = v_coords * sample_scale + sample_offset;
+    // Nearest-neighbour on the snapped axes only: snapping the other one too
+    // would turn fine content blocky. The texel index stays in 0..N-1 so it
+    // never wraps to the opposite side.
+    vec2 texel_index = clamp(
+        floor(sample_coords * sample_texels),
+        vec2(0.0),
+        sample_texels - vec2(1.0)
+    );
+    vec2 snapped_coords = (texel_index + 0.5) / sample_texels;
+    sample_coords = mix(sample_coords, snapped_coords, sample_snap_axes);
+    sample_coords = clamp(sample_coords, sample_clamp_min, sample_clamp_max);
 
     vec4 color = texture2D(tex, sample_coords);
 #if defined(NO_ALPHA)

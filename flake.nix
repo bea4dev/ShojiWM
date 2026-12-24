@@ -59,8 +59,6 @@
           xwayland = pkgs.xwayland or (pkgs.xorg.xwayland or null);
           libxcb = pkgs.libxcb or pkgs.xorg.libxcb;
           xcbUtilCursor = pkgs.xcb-util-cursor or pkgs.xorg.xcbutilcursor;
-          # libdisplay-info-sys 0.3 only accepts libdisplay-info < 0.4.
-          libdisplayInfo = pkgs.libdisplay-info_0_3 or pkgs.libdisplay-info;
           rustyV8Archive = pkgs.callPackage ./nix/rusty-v8.nix { };
           runtimeLibraryPath = lib.makeLibraryPath (
             with pkgs;
@@ -77,7 +75,7 @@
               pipewire
               libdrm
               lcms2
-              libdisplayInfo
+              libdisplay-info
               libxcb
               xcbUtilCursor
             ]
@@ -117,7 +115,7 @@
                 pipewire
                 libdrm
                 lcms2
-                libdisplayInfo
+                libdisplay-info
                 dbus
                 libxcb
                 xcbUtilCursor
