@@ -32,6 +32,9 @@ use smithay::wayland::fractional_scale::{with_fractional_scale, FractionalScaleH
 use smithay::wayland::idle_inhibit::IdleInhibitHandler;
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::input_method::{InputMethodHandler, PopupSurface};
+use smithay::wayland::keyboard_shortcuts_inhibit::{
+    KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
+};
 use smithay::wayland::shell::kde::decoration::KdeDecorationHandler;
 use smithay::wayland::selection::data_device::{
     set_data_device_focus, DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler,
@@ -239,6 +242,19 @@ impl IdleInhibitHandler for ShojiWM {
             self.idle_inhibited_surfaces.remove(index);
         }
         self.refresh_idle_inhibit_state();
+    }
+}
+
+impl KeyboardShortcutsInhibitHandler for ShojiWM {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.keyboard_shortcuts_inhibit_state
+    }
+
+    // Granted at once, as sway and niri do: a client asks only when the user
+    // turned on an option such as Moonlight's "capture keyboard". The
+    // inhibitor only counts while its surface holds keyboard focus.
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        inhibitor.activate();
     }
 }
 
