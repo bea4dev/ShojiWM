@@ -10,7 +10,7 @@ use std::{
     sync::mpsc,
 };
 
-use smithay::{input::SeatHandler, reexports::calloop::channel};
+use smithay::reexports::calloop::channel;
 use tracing::warn;
 
 use crate::{runtime_input::RuntimeNumLock, state::ShojiWM};
@@ -26,8 +26,8 @@ pub struct NumLockState {
     /// before it comes back is the user's, and wins over the file.
     restore_pending: bool,
     /// The last Num Lock state seen on the session keymap (never a virtual
-    /// keyboard's), to see changes and to put it back after a keymap change.
-    last: Option<bool>,
+    /// keyboard's) or set by the compositor, to tell the user's toggles.
+    pub(crate) last: Option<bool>,
     /// The thread that writes the state file, started at the first save.
     writer: Option<mpsc::Sender<bool>>,
 }
@@ -151,8 +151,10 @@ impl ShojiWM {
     /// Set the session's startup Num Lock state, the first time a config
     /// with `numLock` is applied. Call it after the keymap is in place: a
     /// new keymap starts with no lock set.
+    /// While a virtual keyboard's keymap runs, the state is what the session
+    /// keymap comes back with.
     pub fn apply_num_lock_startup(&mut self) {
-        if self.virtual_keymap_active() || self.seat.get_keyboard().is_none() {
+        if self.seat.get_keyboard().is_none() {
             return;
         }
         let Some(action) = startup_action(self.num_lock_mode(), self.num_lock.started) else {
@@ -197,33 +199,10 @@ impl ShojiWM {
         if !std::mem::take(&mut self.num_lock.restore_pending) {
             return;
         }
-        // No saved state: leave Num Lock as the session has it.
-        if let Some(on) = saved
-            && !self.virtual_keymap_active()
-        {
-            self.set_num_lock(on);
-        }
-    }
-
-    /// The Num Lock state of the session keymap. While a virtual keyboard's
-    /// keymap runs, that is the last one seen before it.
-    pub fn session_num_lock(&self) -> Option<bool> {
-        if self.virtual_keymap_active() {
-            return self.num_lock.last;
-        }
-        self.seat
-            .get_keyboard()
-            .map(|keyboard| keyboard.modifier_state().num_lock)
-    }
-
-    /// A new keymap starts with no lock set (smithay builds a new xkb state).
-    /// With `numLock` set, put back the state from before the change, so a
-    /// config reload or a layout change does not turn Num Lock off.
-    pub fn keep_num_lock_after_keymap_change(&mut self, before: Option<bool>) {
-        if self.num_lock_mode().is_none() {
-            return;
-        }
-        if let Some(on) = before {
+        // No saved state: leave Num Lock as the session has it. While a
+        // virtual keyboard's keymap runs, the session keymap comes back with
+        // the saved state.
+        if let Some(on) = saved {
             self.set_num_lock(on);
         }
     }
@@ -254,36 +233,11 @@ impl ShojiWM {
     }
 
     fn set_num_lock(&mut self, on: bool) {
-        let Some(keyboard) = self.seat.get_keyboard() else {
+        let Some(mut locks) = self.session_locks() else {
             return;
         };
-        let mut modifiers = keyboard.modifier_state();
-        if modifiers.num_lock != on {
-            modifiers.num_lock = on;
-            let leds = keyboard.led_state();
-            let layout = keyboard.with_xkb_state(self, |context| {
-                let xkb = context.xkb().lock().unwrap();
-                xkb.active_layout()
-            });
-            if keyboard.set_modifier_state(modifiers) != 0 {
-                // set_modifier_state drops the locked layout (it masks the
-                // layout index with a state flag): put the active layout back.
-                keyboard.with_xkb_state(self, |mut context| context.set_layout(layout));
-                // set_modifier_state tells neither the focused client nor
-                // the keyboards' LEDs.
-                keyboard.advertise_modifier_state(self);
-                let new_leds = keyboard.led_state();
-                if new_leds != leds {
-                    let seat = self.seat.clone();
-                    self.led_state_changed(&seat, new_leds);
-                }
-                self.current_keyboard_modifiers = keyboard.modifier_state();
-            }
-        }
-        // Set by the compositor, not toggled by the user: not a change to
-        // save. The config and panels see it through sync_keyboard_state.
-        self.num_lock.last = Some(on);
-        self.sync_keyboard_state();
+        locks.num_lock = on;
+        self.set_session_locks(locks);
     }
 }
 

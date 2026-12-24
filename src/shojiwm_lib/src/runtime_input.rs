@@ -518,9 +518,9 @@ fn apply_keyboard_xkb_config(
         state.restore_session_keymap();
         return;
     }
-    // Read before the virtual keymap is dropped: while it runs, the session
-    // state is the one seen before it.
-    let num_lock = state.session_num_lock();
+    // Read before the virtual keymap is dropped: while it runs, the session's
+    // locks are the ones it had when the virtual keyboard took over.
+    let locks = state.session_locks();
     state.active_virtual_keymap = None;
     let Some(handle) = state.seat.get_keyboard() else {
         return;
@@ -539,7 +539,7 @@ fn apply_keyboard_xkb_config(
         Ok(()) => {
             state.runtime_applied_xkb_config = keyboard;
             state.refresh_keyboard_focus_for_keymap_change();
-            state.keep_num_lock_after_keymap_change(num_lock);
+            state.keep_locks_after_keymap_change(locks);
         }
         Err(error) => {
             warn!(?error, "{log_label}: failed to apply");
