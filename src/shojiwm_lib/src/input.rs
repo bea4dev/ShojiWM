@@ -1181,8 +1181,8 @@ impl ShojiWM {
         }
     }
 
-    /// Pinches go to the config only (no client takes them). Like a swipe, one
-    /// that began under an input grab belongs to the grab to its end.
+    /// Pinches go to the config and to the client under the pointer. Like a
+    /// swipe, one that began under an input grab belongs to the grab to its end.
     fn dispatch_gesture_pinch(
         &mut self,
         phase: GestureSwipePhaseSnapshot,
@@ -1237,6 +1237,12 @@ impl ShojiWM {
         if self.runtime_gesture_pinch_async_enabled {
             self.config_runtime.gesture_pinch_async(event, now_ms);
         }
+    }
+
+    /// The pointer, while a pinch is in progress that no input grab holds.
+    fn client_pinch_pointer(&self) -> Option<smithay::input::pointer::PointerHandle<Self>> {
+        let pinch = self.runtime_gesture_pinch.as_ref()?;
+        (!pinch.grabbed).then(|| self.seat.get_pointer())?
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -2739,6 +2745,16 @@ impl ShojiWM {
                     0.0,
                     0.0,
                 );
+                if let Some(pointer) = self.client_pinch_pointer() {
+                    pointer.gesture_pinch_begin(
+                        self,
+                        &smithay::input::pointer::GesturePinchBeginEvent {
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time_msec(),
+                            fingers: event.fingers(),
+                        },
+                    );
+                }
             }
             InputEvent::GesturePinchUpdate { event, .. } => {
                 if let Some(pinch) = self.runtime_gesture_pinch.as_mut() {
@@ -2751,6 +2767,17 @@ impl ShojiWM {
                     event.delta_x(),
                     event.delta_y(),
                 );
+                if let Some(pointer) = self.client_pinch_pointer() {
+                    pointer.gesture_pinch_update(
+                        self,
+                        &smithay::input::pointer::GesturePinchUpdateEvent {
+                            time: event.time_msec(),
+                            delta: event.delta(),
+                            scale: event.scale(),
+                            rotation: event.rotation(),
+                        },
+                    );
+                }
             }
             InputEvent::GesturePinchEnd { event, .. } => {
                 let phase = if event.cancelled() {
@@ -2759,6 +2786,16 @@ impl ShojiWM {
                     GestureSwipePhaseSnapshot::End
                 };
                 self.dispatch_gesture_pinch(phase, u64::from(event.time_msec()), 0.0, 0.0, 0.0);
+                if let Some(pointer) = self.client_pinch_pointer() {
+                    pointer.gesture_pinch_end(
+                        self,
+                        &smithay::input::pointer::GesturePinchEndEvent {
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time_msec(),
+                            cancelled: event.cancelled(),
+                        },
+                    );
+                }
                 self.runtime_gesture_pinch = None;
             }
             InputEvent::DeviceAdded { device }
