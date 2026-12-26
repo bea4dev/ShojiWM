@@ -1826,6 +1826,9 @@ impl ShojiWM {
         RelativePointerManagerState::new::<Self>(&dh);
         PointerGesturesState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
+        // Graphics tablets (Wacom 等) を zwp_tablet_v2 でクライアントに公開する。
+        // イベントの配送は input.rs の process_input_event_inner 側で行う。
+        smithay::wayland::tablet_manager::TabletManagerState::new::<Self>(&dh);
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);

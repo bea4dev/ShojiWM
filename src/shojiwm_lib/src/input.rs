@@ -1,10 +1,13 @@
 use smithay::{
     backend::{
         input::{
-            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent,
+            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
+            GestureBeginEvent,
             GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
             InputEvent, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-            PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
+            PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
+            TabletToolAxisEvent, TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent,
+            TabletToolTipEvent, TabletToolTipState,
         },
         session::Session,
     },
@@ -14,6 +17,15 @@ use smithay::{
         pointer::{
             AxisFrame, ButtonEvent, ClickGrab, CursorIcon, GrabStartData as PointerGrabStartData,
             MotionEvent, RelativeMotionEvent,
+        },
+        tablet::{
+            TabletDescriptor, TabletSeatTrait,
+            tool::{
+                AxisFrame as TabletAxisFrame, ButtonEvent as TabletButtonEvent,
+                DownEvent as TabletDownEvent, MotionEvent as TabletMotionEvent,
+                ProximityInEvent as TabletProximityInEvent,
+                ProximityOutEvent as TabletProximityOutEvent, UpEvent as TabletUpEvent,
+            },
         },
     },
     reexports::{
@@ -1340,6 +1352,13 @@ impl ShojiWM {
                 let device_id = device.id();
                 self.consumed_pointer_buttons
                     .retain(|(id, _)| id != &device_id);
+                if device.has_capability(DeviceCapability::TabletTool) {
+                    let tablet_seat = self.seat.tablet_seat();
+                    tablet_seat.remove_tablet(&TabletDescriptor::from(&device));
+                    if tablet_seat.count_tablets() == 0 {
+                        tablet_seat.clear_tools();
+                    }
+                }
             }
             InputEvent::Keyboard { event, .. } => {
                 let device = event.device();
@@ -2864,10 +2883,28 @@ impl ShojiWM {
                 }
                 self.runtime_gesture_pinch = None;
             }
-            InputEvent::DeviceAdded { device }
-                if device.has_capability(smithay::backend::input::DeviceCapability::Switch) =>
-            {
-                self.switch_device_added();
+            InputEvent::TabletToolProximity { event, .. } => {
+                self.on_tablet_tool_proximity::<I>(&event);
+            }
+            InputEvent::TabletToolAxis { event, .. } => {
+                self.on_tablet_tool_axis::<I>(&event);
+            }
+            InputEvent::TabletToolTip { event, .. } => {
+                self.on_tablet_tool_tip::<I>(&event);
+            }
+            InputEvent::TabletToolButton { event, .. } => {
+                self.on_tablet_tool_button::<I>(&event);
+            }
+            InputEvent::DeviceAdded { device } => {
+                if device.has_capability(DeviceCapability::TabletTool) {
+                    let dh = self.display_handle.clone();
+                    self.seat
+                        .tablet_seat()
+                        .add_wp_tablet(&dh, &TabletDescriptor::from(&device));
+                }
+                if device.has_capability(DeviceCapability::Switch) {
+                    self.switch_device_added();
+                }
             }
             InputEvent::SwitchToggle { event } => {
                 if event.switch() == Some(Switch::Lid) {
@@ -2876,6 +2913,165 @@ impl ShojiWM {
             }
             _ => {}
         }
+    }
+
+    fn tablet_tool_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
+        &self,
+        event: &E,
+    ) -> Option<Point<f64, Logical>> {
+        let bounds = self.output_layout_bounds()?;
+        Some(event.position_transformed(bounds.size) + bounds.loc.to_f64())
+    }
+
+    /// Moves the pointer (and therefore the compositor's cursor) to the tablet
+    /// tool position and returns the surface under it.
+    fn tablet_pointer_motion(
+        &mut self,
+        pos: Point<f64, Logical>,
+        time_msec: u32,
+        time_usec: u64,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let serial = SERIAL_COUNTER.next_serial();
+        let pointer = self.seat.get_pointer()?;
+        let previous_pos = pointer.current_location();
+        self.pointer_contents = self.pointer_contents_at(pos);
+        let under = self.pointer_contents.surface.clone();
+        pointer.motion(
+            self,
+            under.clone(),
+            &MotionEvent {
+                location: pos,
+                serial,
+                time: time_msec,
+            },
+        );
+        pointer.frame(self);
+        self.queue_pointer_move_dispatch(previous_pos, pos, time_msec);
+        self.update_pointer_regions(pos, Point::default(), time_msec);
+        self.update_decoration_hover_target(pos);
+        if !pointer.is_grabbed() {
+            self.update_decoration_cursor_icon(pos);
+        }
+        self.note_pointer_input_for_latency(time_usec);
+        self.request_redraw_for_pointer_motion();
+        under
+    }
+
+    fn tablet_axis_frame<I: InputBackend, E: TabletToolEvent<I>>(event: &E) -> TabletAxisFrame {
+        TabletAxisFrame {
+            pressure: event.pressure_has_changed().then(|| event.pressure()),
+            distance: event.distance_has_changed().then(|| event.distance()),
+            tilt: event.tilt_has_changed().then(|| event.tilt()),
+            rotation: event.rotation_has_changed().then(|| event.rotation()),
+            slider: event.slider_has_changed().then(|| event.slider_position()),
+            wheel: event
+                .wheel_has_changed()
+                .then(|| (event.wheel_delta(), event.wheel_delta_discrete())),
+        }
+    }
+
+    fn on_tablet_tool_proximity<I: InputBackend>(&mut self, event: &I::TabletToolProximityEvent) {
+        let Some(pos) = self.tablet_tool_location::<I, _>(event) else {
+            return;
+        };
+        let time = event.time_msec();
+        let under = self.tablet_pointer_motion(pos, time, event.time());
+        let serial = SERIAL_COUNTER.next_serial();
+        let dh = self.display_handle.clone();
+        let tablet_seat = self.seat.tablet_seat();
+        let tool = tablet_seat
+            .get_tool(&event.tool())
+            .unwrap_or_else(|| tablet_seat.add_wp_tool(self, &dh, &event.tool()));
+        let Some(tablet) = tablet_seat.get_tablet(&TabletDescriptor::from(&event.device())) else {
+            return;
+        };
+        match event.state() {
+            ProximityState::In => {
+                let frame = Self::tablet_axis_frame::<I, _>(event);
+                tool.proximity_in(
+                    self,
+                    under,
+                    tablet,
+                    &TabletProximityInEvent {
+                        location: pos,
+                        axis: Some(frame),
+                        serial,
+                        time,
+                    },
+                );
+            }
+            ProximityState::Out => {
+                tool.proximity_out(
+                    self,
+                    &TabletProximityOutEvent {
+                        serial,
+                        time,
+                    },
+                );
+            }
+        }
+        tool.frame(self, time);
+    }
+
+    fn on_tablet_tool_axis<I: InputBackend>(&mut self, event: &I::TabletToolAxisEvent) {
+        let Some(pos) = self.tablet_tool_location::<I, _>(event) else {
+            return;
+        };
+        let time = event.time_msec();
+        let under = self.tablet_pointer_motion(pos, time, event.time());
+        let serial = SERIAL_COUNTER.next_serial();
+        let tablet_seat = self.seat.tablet_seat();
+        let Some(tool) = tablet_seat.get_tool(&event.tool()) else {
+            return;
+        };
+        tool.axis(self, Self::tablet_axis_frame::<I, _>(event));
+        tool.motion(
+            self,
+            under,
+            &TabletMotionEvent {
+                location: pos,
+                serial,
+                time,
+            },
+        );
+        tool.frame(self, time);
+    }
+
+    fn on_tablet_tool_tip<I: InputBackend>(&mut self, event: &I::TabletToolTipEvent) {
+        let time = event.time_msec();
+        let serial = SERIAL_COUNTER.next_serial();
+        let tablet_seat = self.seat.tablet_seat();
+        let Some(tool) = tablet_seat.get_tool(&event.tool()) else {
+            return;
+        };
+        match event.tip_state() {
+            TabletToolTipState::Down => {
+                tool.down(self, &TabletDownEvent { serial, time });
+            }
+            TabletToolTipState::Up => {
+                tool.up(self, &TabletUpEvent { serial, time });
+            }
+        }
+        tool.frame(self, time);
+    }
+
+    fn on_tablet_tool_button<I: InputBackend>(&mut self, event: &I::TabletToolButtonEvent) {
+        let time = event.time_msec();
+        let serial = SERIAL_COUNTER.next_serial();
+        let tablet_seat = self.seat.tablet_seat();
+        let Some(tool) = tablet_seat.get_tool(&event.tool()) else {
+            return;
+        };
+        tool.button(
+            self,
+            &TabletButtonEvent {
+                serial,
+                button: event.button(),
+                state: event.button_state(),
+                time,
+            },
+        );
+        tool.frame(self, time);
     }
 
     pub(crate) fn apply_runtime_window_actions(&mut self, actions: Vec<RuntimeWindowAction>) {
