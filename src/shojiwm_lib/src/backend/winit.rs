@@ -1065,10 +1065,15 @@ pub fn init_winit(
                     );
                     // A locked session's surfaces take the new size too.
                     state.configure_session_lock_surfaces();
+                    state.schedule_redraw();
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
                     let mut backend = backend.borrow_mut();
+                    // Consumed by this frame; whatever schedules a redraw while it
+                    // renders (an animation step, a decoration refresh) asks for the
+                    // next one.
+                    state.needs_redraw = false;
                     timescope::scope!("winit redraw");
                     sync_winit_damage_tracker(&mut damage_tracker, &output);
                     sync_winit_damage_tracker(&mut blink_damage_tracker, &output);
@@ -1651,25 +1656,8 @@ pub fn init_winit(
                             );
                         }
                     }
-
-                    // Redraw only when there is something to show. Asking
-                    // unconditionally makes nested mode render as fast as the CPU
-                    // allows: an idle nested session with nothing on screen
-                    // measured 99.9% of a core (stock build), so every idle
-                    // second was spent recompositing an unchanged frame.
-                    //
-                    // Damage, pending image captures and queued screencopy all
-                    // arrive as events; while any of them exists another frame is
-                    // owed. Otherwise the loop goes back to waiting, and input or
-                    // client commits wake it again.
-                    let pending_capture = !state.image_copy_capture_pending.is_empty()
-                        || state
-                            .space
-                            .outputs()
-                            .any(|output| state.screencopy_state.has_screencopy_for_output(output));
-                    if !damage.is_empty() || pending_capture {
-                        backend.window().request_redraw();
-                    }
+                    // The next frame is not requested here: `after_dispatch` asks
+                    // for one when anything (including this frame) scheduled a redraw.
                 }
                 WinitEvent::CloseRequested => {
                     state.shutdown();
@@ -1679,6 +1667,44 @@ pub fn init_winit(
         })?;
 
     Ok(())
+}
+
+/// What the nested loop does after every dispatch, as the tty loop does: frames
+/// are drawn on demand, so nothing else runs this when no frame is coming.
+///
+/// Requesting a frame unconditionally at the end of each one kept an idle nested
+/// session at a full core. A frame is now requested only while `needs_redraw` is
+/// set — client commits, input, animation steps and capture requests all set it,
+/// the same signal the tty backend renders on — and otherwise the loop sleeps.
+pub fn after_dispatch(state: &mut ShojiWM, last_idle_maintenance_at: &mut Instant) {
+    // A frame refreshes the space and the popups itself after it renders; without
+    // one, a destroyed window or popup would linger until the next frame.
+    let maintenance_pending = state.take_tty_maintenance_pending();
+    let _ = state.take_tty_maintenance_reasons();
+    let _ = state.take_event_source_wake_counts();
+    let dispatched_wayland_requests = state.take_wayland_display_dispatched_request_count();
+    if !state.needs_redraw
+        && (maintenance_pending
+            || dispatched_wayland_requests > 0
+            || last_idle_maintenance_at.elapsed() >= Duration::from_secs(1))
+    {
+        let window_count_before_refresh = state.space.elements().count();
+        state.space.refresh();
+        if state.space.elements().count() != window_count_before_refresh {
+            state.schedule_redraw();
+        }
+        state.cleanup_popups_with_debug("winit-idle-maintenance");
+        *last_idle_maintenance_at = Instant::now();
+    }
+
+    if state.needs_redraw
+        && let Some(backend) = state.winit_backend.as_ref()
+    {
+        backend.borrow().window().request_redraw();
+    }
+    // Replies and events queued while dispatching; the frame flushes too, but a
+    // turn without one must not hold them back.
+    let _ = state.display_handle.flush_clients();
 }
 
 smithay::render_elements! {
