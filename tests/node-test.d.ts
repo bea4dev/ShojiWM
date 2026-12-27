@@ -31,6 +31,11 @@ declare module "node:assert/strict" {
       expected: T,
       message?: string | Error,
     ): asserts actual is T;
+    function notEqual(
+      actual: unknown,
+      expected: unknown,
+      message?: string | Error,
+    ): void;
     function deepEqual<T>(
       actual: unknown,
       expected: T,

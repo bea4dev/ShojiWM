@@ -3642,6 +3642,7 @@ function evaluateWindowDecorationPolicy(
       fullscreen: unsupportedAction,
       unfullscreen: unsupportedAction,
       focus: unsupportedAction,
+      focusOnRequest: unsupportedAction,
       unfocus: unsupportedAction,
       scheduleAnimation: unsupportedAction,
       cancelAnimation: unsupportedAction,

@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "tsc -p packages/shoji_wm/tsconfig.json && tsc -p packages/config/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p packages/shoji_wm/tsconfig.json && tsc -p packages/config/tsconfig.json && tsc -p tests/tsconfig.json",
     "test:overlays": "node --import tsx --test tests/output-overlay.test.ts && tsc -p tests/tsconfig.overlays.json",
     "test:output-power": "node --import tsx --test tests/output-power.test.ts",
     "test:headless-output": "node --import tsx --test tests/headless-output.test.ts",
