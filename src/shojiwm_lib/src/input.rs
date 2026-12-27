@@ -3356,7 +3356,7 @@ impl ShojiWM {
             .cloned()
     }
 
-    fn window_for_pointer_surface(
+    pub(crate) fn window_for_pointer_surface(
         &self,
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     ) -> Option<smithay::desktop::Window> {

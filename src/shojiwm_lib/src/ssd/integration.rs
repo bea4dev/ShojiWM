@@ -4961,6 +4961,8 @@ impl ShojiWM {
         self.async_asset_dirty = false;
         self.sync_taskbar_window_states();
         self.sync_popup_dismissals();
+        // Windows and layers may have changed under a pointer that stays still.
+        self.update_cursor_capture_sessions();
 
         Ok(())
     }

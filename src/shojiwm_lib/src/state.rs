@@ -356,9 +356,9 @@ pub struct ShojiWM {
     /// `stopped` to clients. Keyed by source id.
     pub image_copy_capture_sessions:
         std::collections::HashMap<usize, Vec<smithay::wayland::image_copy_capture::Session>>,
-    /// Live cursor capture sessions, kept for the same reason: dropping one
-    /// stops it. Each is told where the pointer is on its source.
-    pub image_copy_cursor_sessions: Vec<smithay::wayland::image_copy_capture::CursorSession>,
+    /// Live cursor capture sessions. Each is told where the pointer is on its
+    /// source, see `update_cursor_capture_sessions`.
+    pub image_copy_cursor_sessions: Vec<smithay::wayland::image_copy_capture::CursorSessionRef>,
     /// Capture frames the client has requested, waiting to be rendered into
     /// during the next backend frame. Drained per-output / per-toplevel by
     /// the render path.
