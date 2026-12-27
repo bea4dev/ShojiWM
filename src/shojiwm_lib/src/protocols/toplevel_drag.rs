@@ -295,7 +295,8 @@ where
                 }
             }
             xdg_toplevel_drag_v1::Request::Destroy => {
-                if data.with(|machine| machine.check_destroy()).is_err() {
+                // Destroying the source ends the drag too.
+                if data.source.is_alive() && data.with(|machine| machine.check_destroy()).is_err() {
                     drag.post_error(
                         xdg_toplevel_drag_v1::Error::OngoingDrag,
                         "destroyed before the drag ended",

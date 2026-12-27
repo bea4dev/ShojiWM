@@ -267,7 +267,6 @@ COMPOSITOR.dnd.event.onStart((drag) => {
 Remember to give the cursor back with `overrideKind(null)` when the drag
 ends.
 
-
 ## Dragging a window with the data
 
 A browser or toolkit can tear a tab off into a new window and dock it back by

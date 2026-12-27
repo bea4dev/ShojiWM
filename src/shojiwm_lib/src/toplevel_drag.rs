@@ -13,15 +13,22 @@
 //! target: the drop lands on what is under it.
 //!
 //! A torn-off tab attaches its new window before the window has a buffer.
-//! Until then the window is placed directly, so its first frame shows at
-//! the pointer; the move, and the config's events, start on the commit that
-//! maps it. A window that unmaps is detached, as the protocol says.
+//! Until its decoration is laid out the window is placed directly; the move,
+//! and the config's events, start in the decoration refresh that lays it out
+//! ([`ShojiWM::start_pending_toplevel_drag_move`]), before the first frame
+//! shows. Only then is the rect the config works with, the window's frame,
+//! known. A window that unmaps is detached, as the protocol says.
 //!
 //! smithay's `DnDGrab` knows nothing of this. [`ToplevelDragGrab`] wraps it
 //! and moves the window on each pointer motion before the grab sees it.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use smithay::{
-    backend::renderer::utils::with_renderer_surface_state,
+    backend::{input::ButtonState, renderer::utils::with_renderer_surface_state},
     desktop::Window,
     input::pointer::{
         AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
@@ -48,7 +55,7 @@ use crate::{
 #[derive(Debug)]
 pub(crate) struct ActiveToplevelDrag {
     drag: XdgToplevelDragV1,
-    /// Set once the attached window is mapped.
+    /// Set once the attached window is mapped and has its decoration.
     window_move: Option<WindowMove>,
 }
 
@@ -61,11 +68,18 @@ fn window_has_buffer(window: &Window) -> bool {
 
 /// Where the window geometry's top-left corner goes for the pointer at
 /// `pointer`.
-fn window_location_for_pointer(
+fn geometry_origin_for_pointer(
     pointer: Point<f64, Logical>,
     offset: Point<i32, Logical>,
 ) -> Point<i32, Logical> {
     (pointer - offset.to_f64()).to_i32_round()
+}
+
+/// The place in the space of a window whose geometry starts at
+/// `geometry_origin`. Element locations are where the root surface starts,
+/// which for a client that draws its own shadow is outside the geometry.
+fn space_location(window: &Window, geometry_origin: Point<i32, Logical>) -> Point<i32, Logical> {
+    geometry_origin - window.geometry().loc
 }
 
 impl ShojiWM {
@@ -130,8 +144,36 @@ impl ShojiWM {
         Some((window, offset))
     }
 
+    /// Whether the move of `window` can start: it is mapped, and its frame is
+    /// known.
+    fn toplevel_drag_move_can_start(&self, window: &Window) -> bool {
+        window_has_buffer(window) && self.window_decorations.contains_key(window)
+    }
+
+    /// Start the move of an attached window that just got its decoration.
+    /// Returns whether it started: the config may have placed the window anew.
+    pub(crate) fn start_pending_toplevel_drag_move(&mut self) -> bool {
+        let moving = |state: &Self| {
+            state
+                .toplevel_drag
+                .as_ref()
+                .is_some_and(|active| active.window_move.is_some())
+        };
+        if self.toplevel_drag.is_none() || moving(self) {
+            return false;
+        }
+        let ready = self
+            .attached_window()
+            .is_some_and(|(window, _)| self.toplevel_drag_move_can_start(&window));
+        if !ready {
+            return false;
+        }
+        self.place_attached_toplevel();
+        moving(self)
+    }
+
     /// Put the attached window under the pointer, and start its move once
-    /// it is mapped. Not from inside a pointer grab: the move's start asks
+    /// it can. Not from inside a pointer grab: the move's start asks
     /// the config at once.
     fn place_attached_toplevel(&mut self) {
         let Some(pointer) = self.seat.get_pointer() else {
@@ -157,22 +199,31 @@ impl ShojiWM {
             None => {}
         }
 
-        let target = window_location_for_pointer(location, offset);
-        if !window_has_buffer(&window) {
+        let origin = geometry_origin_for_pointer(location, offset);
+        let target = space_location(&window, origin);
+        if !self.toplevel_drag_move_can_start(&window) {
             self.space.map_element(window, target, false);
             self.schedule_redraw();
             return;
         }
-        let current = self.space.element_location(&window).unwrap_or(target);
-        let rect = self
-            .managed_resize_initial_rect(&window, Rectangle::new(current, window.geometry().size));
-        // The config's rect may include decorations: shift it with the window.
-        let rect = Rectangle::new(rect.loc + (target - current), rect.size);
+        // The config moves the frame, which the decoration may have made larger
+        // than the client's part.
+        let inset = self
+            .window_decorations
+            .get(&window)
+            .map(|decoration| {
+                let (client, frame) = (decoration.client_rect, decoration.layout.root.rect);
+                Point::from((client.x - frame.x, client.y - frame.y))
+            })
+            .unwrap_or_default();
+        let frame_size = self
+            .managed_resize_initial_rect(&window, Rectangle::new(origin, window.geometry().size))
+            .size;
         let mut window_move = WindowMove::new(
             window,
             location,
             target,
-            rect,
+            Rectangle::new(origin - inset, frame_size),
             WindowMoveSourceSnapshot::ToplevelDrag,
         );
         window_move.notify_start(self);
@@ -213,15 +264,14 @@ impl ShojiWM {
         let Some((window, offset)) = self.attached_window() else {
             return;
         };
-        if window_has_buffer(&window) {
-            // Mapped, but the move has not started: it starts outside the
-            // grab.
+        if self.toplevel_drag_move_can_start(&window) {
+            // The move has not started yet: it starts outside the grab.
             self.loop_handle
                 .insert_idle(|state| state.place_attached_toplevel());
             return;
         }
-        self.space
-            .map_element(window, window_location_for_pointer(location, offset), false);
+        let target = space_location(&window, geometry_origin_for_pointer(location, offset));
+        self.space.map_element(window, target, false);
         self.schedule_redraw();
     }
 
@@ -311,6 +361,10 @@ impl ToplevelDragHandler for ShojiWM {
 /// hands every event to `inner` (smithay's `DnDGrab`).
 pub(crate) struct ToplevelDragGrab<G> {
     pub inner: G,
+    /// Set while `inner` handles the release of a button during a drag that
+    /// carries a window. A cancel it sends meanwhile is a drop that nothing
+    /// under the pointer took.
+    pub released: Arc<AtomicBool>,
 }
 
 impl<G: PointerGrab<ShojiWM>> PointerGrab<ShojiWM> for ToplevelDragGrab<G> {
@@ -341,7 +395,10 @@ impl<G: PointerGrab<ShojiWM>> PointerGrab<ShojiWM> for ToplevelDragGrab<G> {
         handle: &mut PointerInnerHandle<'_, ShojiWM>,
         event: &ButtonEvent,
     ) {
+        let released = event.state == ButtonState::Released && data.toplevel_drag.is_some();
+        self.released.store(released, Ordering::Release);
         self.inner.button(data, handle, event);
+        self.released.store(false, Ordering::Release);
     }
 
     fn axis(
@@ -444,7 +501,7 @@ mod tests {
 
     #[test]
     fn the_window_keeps_the_offset_the_client_gave_under_the_pointer() {
-        let location = window_location_for_pointer(Point::from((300.4, 200.6)), (40, 10).into());
+        let location = geometry_origin_for_pointer(Point::from((300.4, 200.6)), (40, 10).into());
         assert_eq!(location, Point::from((260, 191)));
     }
 }

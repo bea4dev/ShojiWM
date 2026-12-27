@@ -24,7 +24,7 @@ use std::{
     os::fd::OwnedFd,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -273,6 +273,8 @@ pub enum DragViewCommand {
 struct TrackedSource<S> {
     inner: S,
     chosen: Arc<AtomicU8>,
+    /// See [`ToplevelDragGrab::released`].
+    released: Arc<AtomicBool>,
 }
 
 impl<S: Source> IsAlive for TrackedSource<S> {
@@ -305,6 +307,13 @@ impl<S: Source> Source for TrackedSource<S> {
     }
 
     fn cancel(&self) {
+        // smithay reports a drop that nothing takes as a cancel alone. A client
+        // that drags a window tells the two apart: after a drop the window
+        // stays, after a cancel (Escape) the tab goes back where it was. So the
+        // drop is reported first, as the protocol allows and KWin does.
+        if self.released.load(Ordering::Acquire) {
+            self.inner.drop_performed();
+        }
         self.inner.cancel();
     }
 
@@ -656,9 +665,11 @@ impl ShojiWM {
             .as_ref()
             .map(|window| self.snapshot_window(window));
         let chosen = Arc::new(AtomicU8::new(DragAction::encode(DndAction::None)));
+        let released = Arc::new(AtomicBool::new(false));
         let tracked = TrackedSource {
             inner: source,
             chosen: chosen.clone(),
+            released: released.clone(),
         };
 
         // A drag still running is cancelled by the new grab, but its end
@@ -669,7 +680,11 @@ impl ShojiWM {
             self.end_drag(previous, DragEndKind::Cancelled, false, position);
         }
         let grab = DnDGrab::new_pointer(&self.display_handle, start_data, tracked, seat);
-        pointer.set_grab(self, ToplevelDragGrab { inner: grab }, serial, Focus::Keep);
+        let grab = ToplevelDragGrab {
+            inner: grab,
+            released,
+        };
+        pointer.set_grab(self, grab, serial, Focus::Keep);
         if let Some(data_source) = data_source {
             self.begin_toplevel_drag(&data_source);
         }

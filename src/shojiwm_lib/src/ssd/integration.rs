@@ -4961,6 +4961,12 @@ impl ShojiWM {
         self.async_asset_dirty = false;
         self.sync_taskbar_window_states();
         self.sync_popup_dismissals();
+        // A window torn off by a drag has its frame now: its move starts, and the
+        // config moves it from where it opens windows to the pointer. Follow at
+        // once, so the frame about to be drawn does not show it elsewhere.
+        if self.start_pending_toplevel_drag_move() {
+            return self.refresh_window_decorations_for_output(target_output_name);
+        }
         // Windows and layers may have changed under a pointer that stays still.
         self.update_cursor_capture_sessions();
 
@@ -4978,7 +4984,8 @@ impl ShojiWM {
             return Some((window, hit));
         }
         let output_name = self.output_name_at_point(point);
-        self.windows_top_to_bottom().into_iter().find_map(|window| {
+        let windows = self.hit_test_windows_top_to_bottom();
+        windows.into_iter().find_map(|window| {
             let decoration = self.window_decorations.get(window)?;
             if !output_name.as_deref().map_or_else(
                 || decoration.managed_window_allows_input(),
@@ -5028,7 +5035,8 @@ impl ShojiWM {
             return Some((window, targets));
         }
         let output_name = self.output_name_at_point(point);
-        self.windows_top_to_bottom().into_iter().find_map(|window| {
+        let windows = self.hit_test_windows_top_to_bottom();
+        windows.into_iter().find_map(|window| {
             let decoration = self.window_decorations.get(window)?;
             if !output_name.as_deref().map_or_else(
                 || decoration.managed_window_allows_input(),
