@@ -1181,8 +1181,9 @@ impl ShojiWM {
         }
     }
 
-    /// Pinches go to the config and to the client under the pointer. Like a
-    /// swipe, one that began under an input grab belongs to the grab to its end.
+    /// Pinches go to the config, then to the client under the pointer unless
+    /// the config consumes them. Like a swipe, one that began under an input
+    /// grab belongs to the grab to its end.
     fn dispatch_gesture_pinch(
         &mut self,
         phase: GestureSwipePhaseSnapshot,
@@ -1228,7 +1229,12 @@ impl ShojiWM {
         let now_ms = std::time::Duration::from(self.clock.now()).as_millis() as u64;
         if self.runtime_gesture_pinch_enabled {
             match self.config_runtime.gesture_pinch(&event, now_ms) {
-                Ok(invocation) => self.handle_runtime_pointer_move_invocation(invocation),
+                Ok(invocation) => {
+                    if invocation.consumed {
+                        self.consume_client_pinch(timestamp as u32);
+                    }
+                    self.handle_runtime_pointer_move_invocation(invocation);
+                }
                 Err(error) => {
                     tracing::warn!(?error, "runtime gesture pinch event failed");
                 }
@@ -1239,10 +1245,30 @@ impl ShojiWM {
         }
     }
 
-    /// The pointer, while a pinch is in progress that no input grab holds.
+    /// The pointer, while a pinch is in progress that clients take part in: no
+    /// input grab holds it and the config has not consumed it.
     fn client_pinch_pointer(&self) -> Option<smithay::input::pointer::PointerHandle<Self>> {
         let pinch = self.runtime_gesture_pinch.as_ref()?;
-        (!pinch.grabbed).then(|| self.seat.get_pointer())?
+        (!pinch.grabbed && !pinch.consumed).then(|| self.seat.get_pointer())?
+    }
+
+    /// Keep the rest of the pinch from clients. One that already saw it begin
+    /// is told it was cancelled.
+    fn consume_client_pinch(&mut self, time: u32) {
+        let Some(pointer) = self.client_pinch_pointer() else {
+            return;
+        };
+        if let Some(pinch) = self.runtime_gesture_pinch.as_mut() {
+            pinch.consumed = true;
+        }
+        pointer.gesture_pinch_end(
+            self,
+            &smithay::input::pointer::GesturePinchEndEvent {
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+                cancelled: true,
+            },
+        );
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -2737,6 +2763,7 @@ impl ShojiWM {
                     fingers: event.fingers(),
                     scale: 1.0,
                     grabbed: self.runtime_input_grab.is_some(),
+                    consumed: false,
                 });
                 self.dispatch_gesture_pinch(
                     GestureSwipePhaseSnapshot::Begin,

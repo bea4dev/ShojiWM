@@ -1164,6 +1164,8 @@ interface NativeInteractionSuccess {
     | "windowMove"
     | "windowResize";
   invoked: boolean;
+  /** `gesturePinch` only: a listener called `event.consume()`. */
+  consumed?: boolean;
   dirty: boolean;
   dirtyWindowIds: string[];
   dirtyManagedWindowIds?: string[];
@@ -2528,9 +2530,8 @@ async function main(configPath: string, embeddedBridge: EmbeddedRuntimeBridge) {
               processActions,
             });
           } else if (request.kind === "gesturePinch") {
-            const result = interactionMutationResult(
-              events.emitGesturePinch(request.event),
-            );
+            const { invoked, consumed } = events.emitGesturePinch(request.event);
+            const result = { ...interactionMutationResult(invoked), consumed };
             const keyBindingConfig = pendingKeyBindingConfigPayload();
             const pointerConfig = pendingPointerConfigPayload();
             const inputConfig = pendingInputConfigPayload();

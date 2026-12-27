@@ -33,7 +33,8 @@ use crate::{
     animation::{self, set_timeout},
     assets,
     compositor::{
-        self, DisableEvent, EnableEvent, InputChangeEvent, OutputChangeEvent, SurfaceRef,
+        self, DisableEvent, EnableEvent, GesturePinchEvent, InputChangeEvent, OutputChangeEvent,
+        SurfaceRef,
     },
     reactive::{Observer, Scope, batch, untrack},
     runtime::{self, ComposedView, WindowEntry, emit, with_registry},
@@ -615,7 +616,7 @@ fn handler_invocation(invoked: bool) -> DecorationHandlerInvocation {
 }
 
 macro_rules! mutation_reply {
-    ($ty:ident, $invoked:expr) => {{
+    ($ty:ident, $invoked:expr $(, $field:ident: $value:expr)*) => {{
         let invoked = $invoked;
         let mutation = collect_mutation();
         $ty {
@@ -627,6 +628,7 @@ macro_rules! mutation_reply {
             dirty_layer_node_ids: HashMap::new(),
             actions: mutation.actions,
             next_poll_in_ms: next_poll(),
+            $($field: $value,)*
         }
     }};
 }
@@ -871,7 +873,11 @@ fn popup_effects(
 }
 
 fn pointer_hook(invoked: bool) -> DecorationPointerMoveAsyncInvocation {
-    mutation_reply!(DecorationPointerMoveAsyncInvocation, invoked)
+    mutation_reply!(
+        DecorationPointerMoveAsyncInvocation,
+        invoked,
+        consumed: false
+    )
 }
 
 fn set_display_state(state: BTreeMap<String, shojiwm_lib::ssd::WaylandOutputSnapshot>) {
@@ -1234,13 +1240,17 @@ impl ConfigRuntime for ReactiveRuntime {
                         RuntimeReply::PointerHook(pointer_hook(invoked))
                     }
                     InputRequest::GesturePinch(event) => {
+                        let event = GesturePinchEvent::new(event.clone());
                         let invoked = batch(|| {
                             emit(
                                 |listeners| listeners.gesture_pinch.clone(),
-                                |listener| listener(event),
+                                |listener| listener(&event),
                             )
                         });
-                        RuntimeReply::PointerHook(pointer_hook(invoked))
+                        RuntimeReply::PointerHook(DecorationPointerMoveAsyncInvocation {
+                            consumed: event.is_consumed(),
+                            ..pointer_hook(invoked)
+                        })
                     }
                     InputRequest::PointerRegion(event) => {
                         let handler = with_registry(|registry| {

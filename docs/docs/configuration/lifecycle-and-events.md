@@ -100,7 +100,7 @@ window manager decides how to honor them.
 | --- | --- |
 | `onPointerMove(event)` / `onPointerMoveAsync(event)` | The pointer moves |
 | `onGestureSwipe(event)` / `onGestureSwipeAsync(event)` | A multi-finger touchpad swipe progresses |
-| `onGesturePinch(event)` | A touchpad pinch progresses: `scale` is 1 at the start and grows as the fingers spread. Clients never receive pinches |
+| `onGesturePinch(event)` | A touchpad pinch progresses: `scale` is 1 at the start and grows as the fingers spread. The client under the pointer gets it too, unless you [consume it](#pinches-and-clients) |
 | `onPointerRegion(event)` | The pointer enters, leaves or pushes against a [pointer region](./keybindings-and-pointer.md#pointer-regions) |
 | `onOutputChange(event)` | An output is added/removed/reconfigured |
 | `onInputDeviceChange(...)` | The set of input devices changes (hotplug) |
@@ -131,3 +131,33 @@ COMPOSITOR.event.onPointerMove((event) => {
   hybridWM.onPointerMove(event);
 });
 ```
+
+### Pinches and clients
+
+A pinch goes to your `onGesturePinch` listeners first, then to the client under
+the pointer, which may zoom or rotate with it. Call `event.consume()` on the
+pinches your config uses itself, so that the client does not react as well:
+
+```ts
+COMPOSITOR.event.onGesturePinch((event) => {
+  if (event.fingers !== 4) return; // two fingers zoom in the client
+  event.consume();
+  if (event.phase === "end" && event.scale < 0.8) openOverview();
+});
+```
+
+One call covers the pinch to its end:
+
+| Consumed on | The client gets |
+| --- | --- |
+| `begin` | Nothing |
+| A later phase | The pinch so far, then its cancellation |
+| Never | The whole pinch |
+
+Listeners keep getting every phase either way. `consume()` only counts while the
+listener runs, not after an `await` or from a timer. In Rust it is
+`event.consume()` in `on_gesture_pinch`; `on_gesture_pinch_async` runs too late
+to consume.
+
+Swipes never reach clients, and a pinch that begins under an
+[input grab](./keybindings-and-pointer.md#input-grab) goes to the grab alone.

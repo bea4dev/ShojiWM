@@ -414,6 +414,7 @@ export {
   type GestureSwipePhase,
   type GesturePinchListener,
   type GesturePinchEvent,
+  type ConsumableGesturePinchEvent,
   type OutputChangeEvent,
   type OutputChangeListener,
   type InputDeviceChangeEvent,

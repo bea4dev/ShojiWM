@@ -99,11 +99,11 @@ pub mod prelude {
         },
         compositor::{
             Command, CursorPosition, CursorPositionSnapshot, CursorTransform, DisableEvent,
-            EnableEvent, FramePacing, HeadlessOutputOptions, HotCorner, HotCornerOptions,
-            InputChangeEvent, KeyBindOptions, LockBackground, OutputChangeEvent, OutputConfig,
-            OutputContext, OutputPower, OutputPowerOptions, PointerRegion, PointerRegionAnchor,
-            PointerRegionEventSnapshot, PointerRegionOffset, PointerRegionPhase, PointerRegionSize,
-            Sender, SurfaceRef,
+            EnableEvent, FramePacing, GesturePinchEvent, HeadlessOutputOptions, HotCorner,
+            HotCornerOptions, InputChangeEvent, KeyBindOptions, LockBackground, OutputChangeEvent,
+            OutputConfig, OutputContext, OutputPower, OutputPowerOptions, PointerRegion,
+            PointerRegionAnchor, PointerRegionEventSnapshot, PointerRegionOffset,
+            PointerRegionPhase, PointerRegionSize, Sender, SurfaceRef,
         },
         dnd::{
             DragAction, DragActions, DragDevice, DragEnd, DragEndKind, DragIconInfo, DragPoint,

@@ -184,6 +184,8 @@ pub struct RuntimeGesturePinchState {
     pub scale: f64,
     /// Began while an input grab was held: the whole gesture goes to the grab.
     pub grabbed: bool,
+    /// The config consumed it: clients get nothing more of this gesture.
+    pub consumed: bool,
 }
 
 /// Per-surface marker tracking whether we have already reinterpreted the cursor
