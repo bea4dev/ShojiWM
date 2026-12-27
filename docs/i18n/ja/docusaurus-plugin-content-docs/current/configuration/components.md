@@ -25,11 +25,28 @@ import {Box, Label, Button, AppIcon, Image, Popup, ShaderEffect, WindowBorder} f
 | `id` | `string` | ターゲット無効化のための安定したノード id |
 | `onHoverChange` | `(hovered: boolean) => void` | ポインターの出入り |
 | `onActiveChange` | `(active: boolean) => void` | 押下／解放 |
+| `onMiddleClick` | `() => void` | 中ボタンの押下。[中クリック](#中クリック)を参照 |
 | `paint` | `PaintShaderHandle` | 組み込みの背景・枠を置き換え。[ペイントシェーダー](./paint.md)を参照 |
 | `overlay` | `PaintShaderHandle` | 子要素より上に描画。[ペイントシェーダー](./paint.md)を参照 |
 
 すべての `style` 値（および多くの prop）は、素の値かシグナルのどちらも受け付けるので、
 リアクティブに更新されます。
+
+### 中クリック
+
+`onMiddleClick` はどのコンポーネントでも使えます。たとえばブラウザのように、タブを
+中クリックで閉じられます。
+
+```tsx
+<Button onClick={() => select(tab)} onMiddleClick={() => close(tab)}>…</Button>
+```
+
+- ポインターの下で `onMiddleClick` を持つ一番内側のノードに対して、押した時点で
+  実行されます。ウィンドウにはフォーカスが移ります。
+- その押下はそこで使われます。同じ場所の `onClick` は実行されず、ウィンドウの移動や
+  リサイズも始まりません。`onMiddleClick` がない場所では、中ボタンは他のボタンと同じ
+  動作をします。
+- `<ClientWindow/>` を囲むノードに付けても、アプリ上の中クリックはアプリだけに届きます。
 
 ---
 

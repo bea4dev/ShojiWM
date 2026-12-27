@@ -447,7 +447,9 @@ impl Element {
         self
     }
 
-    /// Runs `f` on a press of the middle button over the node (a tab closes, as in a browser).
+    /// Runs `f` on a press of the middle button over the node (a tab closes,
+    /// as in a browser). It takes the press: no `on_click` runs and the window
+    /// does not start to move. Middle clicks on the app itself stay with the app.
     pub fn on_middle_click(mut self, f: impl Fn() + 'static) -> Self {
         self.on_middle_click = Some(Rc::new(f));
         self

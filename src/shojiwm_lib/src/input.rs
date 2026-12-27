@@ -37,10 +37,10 @@ use crate::{
         RuntimeInputGrabUpdate,
     },
     ssd::{
-        DecorationHitTestResult, GestureSwipeEventSnapshot, GestureSwipePhaseSnapshot,
-        LogicalPoint, PointerModifierStateSnapshot, PointerMoveEventSnapshot,
-        PointerMovePointSnapshot, ResizeEdges, RuntimeWindowAction, WindowAction,
-        WindowMoveSourceSnapshot, WindowResizeSourceSnapshot,
+        DecorationHitTestResult, DecorationInteractionKind, GestureSwipeEventSnapshot,
+        GestureSwipePhaseSnapshot, LogicalPoint, PointerModifierStateSnapshot,
+        PointerMoveEventSnapshot, PointerMovePointSnapshot, ResizeEdges, RuntimeWindowAction,
+        WindowAction, WindowMoveSourceSnapshot, WindowResizeSourceSnapshot,
     },
     state::{ShojiWM, TrackedDecorationInteractionTarget},
 };
@@ -2024,9 +2024,6 @@ impl ShojiWM {
                     if button == 272 {
                         self.press_decoration_active_target(pointer.current_location());
                     }
-                    if button == 274 {
-                        self.middle_click_decoration_target(pointer.current_location());
-                    }
 
                     if button == 272
                         && layer_under_pointer.is_none()
@@ -2187,6 +2184,19 @@ impl ShojiWM {
                             .surface
                             .as_ref()
                             .map(|(surface, _)| surface.clone());
+                        // `onMiddleClick` takes the press the way a button's `onClick`
+                        // would: no click, move or resize below it runs as well.
+                        let hit = (button == 274)
+                            .then(|| {
+                                self.middle_click_handler_at(&window, pointer.current_location())
+                            })
+                            .flatten()
+                            .map(|handler| {
+                                DecorationHitTestResult::Action(WindowAction::RuntimeHandler(
+                                    handler,
+                                ))
+                            })
+                            .unwrap_or(hit);
                         self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
 
                         match hit {
@@ -3669,13 +3679,14 @@ impl ShojiWM {
     fn tracked_decoration_interaction_target_under(
         &self,
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
+        kind: DecorationInteractionKind,
     ) -> Option<TrackedDecorationInteractionTarget> {
         let pointer_contents = self.pointer_contents_at(pos);
         if pointer_contents.layer.is_some() {
             return None;
         }
 
-        let (window, target) = self.decoration_interaction_target_under(pos)?;
+        let (window, target) = self.decoration_interaction_target_under(pos, kind)?;
         self.pointer_allows_window_interaction(
             pointer_contents
                 .surface
@@ -3691,7 +3702,7 @@ impl ShojiWM {
     }
 
     /// The hovered decoration nodes at `pos`: the innermost node with
-    /// handlers, or the whole chain inside an interactive `<Popup>`.
+    /// `onHoverChange`, or the whole chain inside an interactive `<Popup>`.
     fn tracked_decoration_hover_targets_under(
         &self,
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
@@ -3700,7 +3711,9 @@ impl ShojiWM {
         if pointer_contents.layer.is_some() {
             return Vec::new();
         }
-        let Some((window, targets)) = self.decoration_interaction_targets_under(pos) else {
+        let Some((window, targets)) =
+            self.decoration_interaction_targets_under(pos, DecorationInteractionKind::Hover)
+        else {
             return Vec::new();
         };
         if !self.pointer_allows_window_interaction(
@@ -3715,7 +3728,6 @@ impl ShojiWM {
         let window_id = self.snapshot_window(&window).id;
         targets
             .into_iter()
-            .filter(|target| target.handlers.hover_change.is_some())
             .map(|target| TrackedDecorationInteractionTarget {
                 window: window.clone(),
                 window_id: window_id.clone(),
@@ -3764,8 +3776,7 @@ impl ShojiWM {
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) {
         let next = self
-            .tracked_decoration_interaction_target_under(pos)
-            .filter(|target| target.target.handlers.active_change.is_some());
+            .tracked_decoration_interaction_target_under(pos, DecorationInteractionKind::Active);
         if self
             .decoration_active_target
             .as_ref()
@@ -3789,17 +3800,17 @@ impl ShojiWM {
         }
     }
 
-    /// A press of the middle button on a decoration node with `onMiddleClick`.
-    fn middle_click_decoration_target(
-        &mut self,
+    /// The `onMiddleClick` handler of `window`'s decoration at `pos`.
+    fn middle_click_handler_at(
+        &self,
+        window: &Window,
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
-    ) {
-        let Some(target) = self.tracked_decoration_interaction_target_under(pos) else {
-            return;
-        };
-        if let Some(handler) = target.target.handlers.middle_click.clone() {
-            self.invoke_decoration_runtime_handler(&target.window, &target.window_id, &handler);
-        }
+    ) -> Option<String> {
+        let (target_window, target) =
+            self.decoration_interaction_target_under(pos, DecorationInteractionKind::MiddleClick)?;
+        (target_window == *window)
+            .then_some(target.handlers.middle_click)
+            .flatten()
     }
 
     fn release_decoration_active_target(&mut self) {

@@ -1867,7 +1867,8 @@ mod tests {
               "kind": "runtime-state-handler",
               "trueId": "active-true",
               "falseId": "active-false"
-            }
+            },
+            "onMiddleClick": { "kind": "runtime-handler", "id": "middle" }
           },
           "children": []
         }
@@ -1890,6 +1891,7 @@ mod tests {
                 .map(|handler| handler.handler_for(false)),
             Some("active-false")
         );
+        assert_eq!(tree.interaction.middle_click.as_deref(), Some("middle"));
     }
 
     #[test]

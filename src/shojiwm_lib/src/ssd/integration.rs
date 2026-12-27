@@ -5001,11 +5001,13 @@ impl ShojiWM {
         })
     }
 
+    /// The innermost node under `point` with a handler of `kind`.
     pub fn decoration_interaction_target_under(
         &self,
         point: Point<f64, Logical>,
+        kind: super::DecorationInteractionKind,
     ) -> Option<(Window, super::DecorationInteractionTarget)> {
-        let (window, targets) = self.decoration_interaction_targets_under(point)?;
+        let (window, targets) = self.decoration_interaction_targets_under(point, kind)?;
         targets.into_iter().next().map(|target| (window, target))
     }
 
@@ -5014,12 +5016,13 @@ impl ShojiWM {
     pub fn decoration_interaction_targets_under(
         &self,
         point: Point<f64, Logical>,
+        kind: super::DecorationInteractionKind,
     ) -> Option<(Window, Vec<super::DecorationInteractionTarget>)> {
         if let Some(window) = self.ssd_popup_window_under(point) {
             let decoration = self.window_decorations.get(&window)?;
             let targets = decoration
                 .layout
-                .interaction_targets_at_precise(point.x, point.y);
+                .interaction_targets_at_precise(point.x, point.y, kind);
             return Some((window, targets));
         }
         let output_name = self.output_name_at_point(point);
@@ -5047,10 +5050,13 @@ impl ShojiWM {
                 decoration.layout.root.rect,
                 decoration.visual_transform,
             );
-            let targets = decoration
-                .layout
-                .interaction_targets_at_precise(local_point.x, local_point.y);
-            (!targets.is_empty()).then(|| (window.clone(), targets))
+            let targets = decoration.layout.interaction_targets_at_precise(
+                local_point.x,
+                local_point.y,
+                kind,
+            );
+            // Also without a target: this window covers the ones below it.
+            Some((window.clone(), targets))
         })
     }
 

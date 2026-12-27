@@ -26,9 +26,9 @@
 use std::cell::RefCell;
 
 use super::{
-    ComputedDecorationNode, DecorationInteractionTarget, DecorationNodeKind,
-    DecorationStateChangeHandler, LayoutFrame, LayoutPoint, LogicalRect, ResolvedLayoutValue,
-    ResolvedLogicalRect,
+    ComputedDecorationNode, DecorationInteractionKind, DecorationInteractionTarget,
+    DecorationNodeKind, DecorationStateChangeHandler, LayoutFrame, LayoutPoint, LogicalRect,
+    ResolvedLayoutValue, ResolvedLogicalRect,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -546,17 +546,21 @@ fn find_popup_hit<'a>(
     }
 }
 
-/// The nodes with interaction handlers under `point` inside a popup hit,
-/// innermost first, followed by the popup's ancestors that have handlers:
-/// inside a popup, hover covers the whole ancestor chain like DOM `:hover`.
-pub(super) fn hover_chain(
+/// The nodes with a handler of `kind` under `point` inside a popup hit,
+/// innermost first. For hover the popup's ancestors follow: inside a popup it
+/// covers the whole ancestor chain like DOM `:hover`. A press stays in the
+/// popup: one on a menu is not one on the menu's anchor.
+pub(super) fn interaction_chain(
     hit: &PopupHit<'_>,
     point: LayoutPoint,
+    kind: DecorationInteractionKind,
 ) -> Vec<DecorationInteractionTarget> {
     let mut chain = Vec::new();
-    collect_chain(hit.popup, point, &mut chain);
-    for ancestor in &hit.ancestors {
-        push_target(ancestor, &mut chain);
+    collect_chain(hit.popup, point, kind, &mut chain);
+    if kind == DecorationInteractionKind::Hover {
+        for ancestor in &hit.ancestors {
+            push_target(ancestor, kind, &mut chain);
+        }
     }
     chain
 }
@@ -564,6 +568,7 @@ pub(super) fn hover_chain(
 fn collect_chain(
     node: &ComputedDecorationNode,
     point: LayoutPoint,
+    kind: DecorationInteractionKind,
     chain: &mut Vec<DecorationInteractionTarget>,
 ) -> bool {
     if node.style.visible == Some(false) || !node.style.pointer_events_enabled() {
@@ -579,16 +584,20 @@ fn collect_chain(
     let inner = super::paint_ordered_children(node)
         .into_iter()
         .filter(|child| !matches!(child.kind, DecorationNodeKind::Popup(_)))
-        .any(|child| collect_chain(child, point, chain));
+        .any(|child| collect_chain(child, point, kind, chain));
     if inner || node.resolved_rect.contains_point(point) {
-        push_target(node, chain);
+        push_target(node, kind, chain);
         return true;
     }
     false
 }
 
-fn push_target(node: &ComputedDecorationNode, chain: &mut Vec<DecorationInteractionTarget>) {
-    if node.interaction.has_any()
+fn push_target(
+    node: &ComputedDecorationNode,
+    kind: DecorationInteractionKind,
+    chain: &mut Vec<DecorationInteractionTarget>,
+) {
+    if node.interaction.has(kind)
         && let Some(node_id) = node.stable_id.clone()
     {
         chain.push(DecorationInteractionTarget {

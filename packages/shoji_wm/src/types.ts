@@ -695,7 +695,14 @@ export interface ComponentProps {
   onHoverChange?: InteractionChangeHandler;
   /** Called with `true` when pressed, `false` when released. / 押下で `true`、離したとき `false` で呼ばれます。 */
   onActiveChange?: InteractionChangeHandler;
-  /** Called when the middle button is pressed on the node (a tab closes, as in a browser). / 中ボタンが押されたとき呼ばれます。 */
+  /**
+   * Called when the middle button is pressed on the node (a tab closes, as in a
+   * browser). It takes the press: no `onClick` runs and the window does not
+   * start to move. Middle clicks on the app itself stay with the app.
+   * 中ボタンが押されたとき呼ばれます（ブラウザのようにタブを閉じるなど）。その押下は
+   * ここで使われ、`onClick` やウィンドウの移動は始まりません。アプリ上の中クリックは
+   * アプリに届きます。
+   */
   onMiddleClick?: () => void;
 }
 
