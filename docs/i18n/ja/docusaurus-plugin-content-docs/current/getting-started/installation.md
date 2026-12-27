@@ -226,6 +226,15 @@ module は次をインストールします。
 - ログインマネージャー用の Wayland セッション
 - スクリーンキャプチャ用の ShojiWM portal 設定
 
+[画面共有のピッカー](#画面共有のピッカー)を NixOS の設定から指定するには、ポータルの
+サービスに追加します。
+
+```nix
+{
+  systemd.user.services.xdg-desktop-portal-shojiwm.environment.SHOJIWM_PORTAL_PICKER = "my-picker";
+}
+```
+
 `programs.shojiwm.initConfig.enable = true` を設定すると、module は system
 activation 時に指定ユーザーの ShojiWM TypeScript 設定ディレクトリを初期化します。
 デフォルト config 一式は `src/index.tsx` がまだ存在しない場合にだけコピーされます。

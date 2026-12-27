@@ -229,6 +229,15 @@ The module installs:
 - the Wayland session entry for display managers
 - the ShojiWM portal preference for screen capture
 
+To set the [screen-sharing picker](#screen-sharing-picker) from the NixOS
+configuration, add it to the portal's service:
+
+```nix
+{
+  systemd.user.services.xdg-desktop-portal-shojiwm.environment.SHOJIWM_PORTAL_PICKER = "my-picker";
+}
+```
+
 With `programs.shojiwm.initConfig.enable = true`, the module also initializes
 the ShojiWM TypeScript config directory for the listed users during system
 activation. It copies the default config only when `src/index.tsx` does not

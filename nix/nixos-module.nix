@@ -225,9 +225,16 @@ in
         };
     };
 
-    # Do not redefine xdg-desktop-portal-shojiwm under systemd.user.services:
-    # shojiPackage already installs share/systemd/user/xdg-desktop-portal-shojiwm.service,
-    # and a NixOS service definition overrides PATH with its minimal default
-    # (which lacks sh and session tools).
+    # shojiPackage already installs xdg-desktop-portal-shojiwm.service, so the service is
+    # not defined again here. These two options only shape what a user's own settings for it
+    # (e.g. environment.SHOJIWM_PORTAL_PICKER) turn into:
+    systemd.user.services.xdg-desktop-portal-shojiwm = lib.mkIf cfg.portal.enable {
+      # A drop-in for the packaged unit. NixOS would otherwise write a unit of its own, which
+      # hides the packaged one and has no ExecStart.
+      overrideStrategy = "asDropin";
+      # Keep the PATH of the user's session, which programs started by the portal need.
+      # NixOS would otherwise replace it with a minimal one.
+      enableDefaultPath = false;
+    };
   };
 }
