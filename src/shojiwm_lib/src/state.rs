@@ -64,6 +64,7 @@ use smithay::{
         idle_notify::IdleNotifierState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         selection::{
@@ -1798,6 +1799,7 @@ impl ShojiWM {
         crate::protocols::input_method::InputMethodManagerGlobal::create(&dh);
         crate::protocols::virtual_keyboard::VirtualKeyboardManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
+        PointerGesturesState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
 
         // Data device is responsible for clipboard and drag-and-drop
