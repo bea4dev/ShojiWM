@@ -282,8 +282,20 @@ function dragCard({ kind, over, badge, badgeSize, tileIcon, pillIcon }: Look): C
   );
 }
 
-export function installDragAndDrop(): void {
+/** Whether something is being dragged, and in which formats it is offered. */
+export interface DragState {
+  active: boolean;
+  mimeTypes: readonly string[];
+}
+
+/**
+ * Draws the card for every drag. `onChange` is told when a drag starts and
+ * when it ends. It belongs here rather than in a listener of its own: with any
+ * listener on `dnd.event.onStart`, the compositor leaves the drawing to those.
+ */
+export function installDragAndDrop(onChange?: (state: DragState) => void): void {
   COMPOSITOR.dnd.event.onStart((drag) => {
+    onChange?.({ active: true, mimeTypes: drag.mimeTypes });
     const kind = dragKind(drag.mimeTypes);
     const tileIcon = kindIcon(kind, "onPrimaryContainer");
     const pillIcon = kindIcon(kind, "onSecondaryContainer");
@@ -383,6 +395,7 @@ export function installDragAndDrop(): void {
     });
 
     drag.onEnd((end) => {
+      onChange?.({ active: false, mimeTypes: [] });
       stopWatching();
       const done = end.accepted
         ? drag.animation.start(FINISH, {

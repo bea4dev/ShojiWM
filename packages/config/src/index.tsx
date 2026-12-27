@@ -108,7 +108,10 @@ const OVERVIEW = createOverview({
 
 // Drag and drop: the dragged image on a card with the action and the kind of
 // data, flying back when a drop is refused (./drag-and-drop.tsx).
-installDragAndDrop();
+// Clients of the IPC socket are told of it: a client can't know of a drag before
+// it comes over a surface of its own, and shoji-bar-4 gets its shelf ready on
+// its bar. Shells that don't know `dnd.changed` pass over it.
+installDragAndDrop((state) => WORKSPACE_IPC.broadcast("dnd.changed", state));
 COMPOSITOR.rendering.composition = (output) =>
   OVERVIEW.compose(output) ?? WINDOW_SWITCHER.compose(output) ?? <DefaultComposition />;
 
