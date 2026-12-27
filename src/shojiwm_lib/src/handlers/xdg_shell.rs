@@ -205,9 +205,9 @@ impl XdgShellHandler for ShojiWM {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
-        // From the toplevel registry, not the space: a client that disconnects can have its
-        // dead window dropped by `space.refresh()` before this destructor runs, and that
-        // window's taskbar handles must be closed all the same.
+        // From the toplevel registry, not the space: a client that destroyed the `wl_surface`
+        // first had its dead window dropped by `space.refresh()` since, and that window's
+        // taskbar handles must be closed all the same.
         let Some(window) = take_xdg_toplevel_window(&mut self.xdg_toplevel_windows, wl_surface)
         else {
             self.remove_window_decoration_negotiation(wl_surface);
@@ -224,7 +224,9 @@ impl XdgShellHandler for ShojiWM {
         let window_id = self.snapshot_window(&window).id;
         // Whether the close became a closing animation. If it did, the runtime's own
         // finalize handshake reports the close; if it did not, nobody else will.
-        let mut promoted = false;
+        // The decoration sweep may have started that animation already, for a window dropped
+        // from the space before this; it took the decoration entry with it.
+        let mut promoted = self.closing_window_snapshots.contains_key(&window_id);
         if let Some(decoration) = decoration.as_ref() {
             if let Err(error) = crate::backend::capture_live_snapshot_for_close(self, &window) {
                 warn!(
