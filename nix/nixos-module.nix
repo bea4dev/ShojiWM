@@ -225,18 +225,16 @@ in
         };
     };
 
+    # shojiPackage already installs xdg-desktop-portal-shojiwm.service, so the service is
+    # not defined again here. These two options only shape what a user's own settings for it
+    # (e.g. environment.SHOJIWM_PORTAL_PICKER) turn into:
     systemd.user.services.xdg-desktop-portal-shojiwm = lib.mkIf cfg.portal.enable {
-      description = "Portal service (ShojiWM implementation)";
-      partOf = [ "graphical-session.target" ];
-      after = [ "graphical-session.target" ];
-      serviceConfig = {
-        Type = "dbus";
-        BusName = "org.freedesktop.impl.portal.desktop.shojiwm";
-        ExecStart = "${shojiPackage}/bin/xdg-desktop-portal-shojiwm";
-        Restart = "always";
-        RestartSec = "500ms";
-        TimeoutStopSec = "10";
-      };
+      # A drop-in for the packaged unit. NixOS would otherwise write a unit of its own, which
+      # hides the packaged one and has no ExecStart.
+      overrideStrategy = "asDropin";
+      # Keep the PATH of the user's session, which programs started by the portal need.
+      # NixOS would otherwise replace it with a minimal one.
+      enableDefaultPath = false;
     };
   };
 }

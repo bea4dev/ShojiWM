@@ -46,6 +46,12 @@ closing windows and decoration popups. That stack is the one the fullscreen fast
 and direct scanout apply to, and only at the root of the composition. With `windows`,
 windows outside the composition's area are skipped.
 
+While the topmost window of that stack is fullscreen, the layers listed after the
+node are drawn right behind the stack instead, along with their popups, and only
+`"overlay"` stays in front. A bar is then hidden where the window covers it and shows
+where it does not, for example while a fullscreen window slides out, and it takes the
+pointer in the same places.
+
 ### `<LayerPopups>`
 
 Popups of layer-shell surfaces (bar menus and tooltips), all layers. No props.

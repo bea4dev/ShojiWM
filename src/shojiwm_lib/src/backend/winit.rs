@@ -694,7 +694,8 @@ fn layer_popup_scene_elements(
     output: &Output,
     output_geo: Rectangle<i32, Logical>,
     scale: smithay::utils::Scale<f64>,
-    overlay_only: bool,
+    // Front to back, like the elements.
+    kinds: &[crate::backend::composition::LayerKind],
     configured_popup_effects: &std::collections::HashMap<String, crate::ssd::WindowEffectConfig>,
     surface_policies: &std::collections::HashMap<String, crate::ssd::SurfacePolicy>,
     popup_effect_cache: &mut std::collections::HashMap<
@@ -707,7 +708,8 @@ fn layer_popup_scene_elements(
     >,
     configured_background_effect: Option<&crate::ssd::BackgroundEffectConfig>,
 ) -> Vec<WinitRenderElements> {
-    crate::backend::window::layer_surfaces_for_popup_pass(output, overlay_only)
+    let kinds: Vec<_> = kinds.iter().map(|kind| kind.wlr()).collect();
+    crate::backend::window::layer_surfaces_on(output, &kinds)
         .into_iter()
         .flat_map(|layer_surface| {
             composed_popup_scene_elements(
@@ -1164,6 +1166,15 @@ pub fn init_winit(
                             output.name().as_str(),
                             fullscreen_scanout.is_some(),
                         );
+                        let fullscreen_above_top = composition_plan.has_default_windows()
+                            && crate::backend::tty::fullscreen_window_above_top(
+                                &state.space,
+                                &state.window_decorations,
+                                &windows_top_to_bottom,
+                                output.name().as_str(),
+                                output_geo,
+                            )
+                            .is_some();
                         let mut composition_windows = std::collections::HashSet::new();
                         let mut composition_targets = state
                             .composition_targets
@@ -1183,6 +1194,7 @@ pub fn init_winit(
                                 windows_top_to_bottom: &windows_top_to_bottom,
                                 all_windows_top_to_bottom: &composition_all_windows,
                                 fullscreen_window: fullscreen_scanout.as_ref(),
+                                fullscreen_above_top,
                                 extra_damage: &mut extra_damage,
                                 composition_windows: &mut composition_windows,
                             };
@@ -5101,6 +5113,8 @@ struct WinitScene<'a> {
     /// Every window, top to bottom, for plans that pick windows by id.
     all_windows_top_to_bottom: &'a [(smithay::desktop::Window, Option<crate::ssd::LogicalRect>)],
     fullscreen_window: Option<&'a smithay::desktop::Window>,
+    /// See `TtyScene::fullscreen_above_top`.
+    fullscreen_above_top: bool,
     extra_damage: &'a mut crate::backend::damage::PendingDamage,
     /// Windows a plan picked by id this frame; they get frame callbacks.
     composition_windows: &'a mut std::collections::HashSet<String>,
@@ -5219,7 +5233,7 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
     fn layer_popups(
         &mut self,
         ctx: &crate::backend::composition::SceneContext,
-        overlay_only: bool,
+        kinds: &[crate::backend::composition::LayerKind],
     ) -> Result<Vec<WinitRenderElements>, Box<dyn std::error::Error>> {
         let configured_popup_effects = self.state.configured_popup_effects.clone();
         let configured_popup_surface_policies =
@@ -5230,7 +5244,7 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
             self.output,
             ctx.output_geo,
             ctx.scale,
-            overlay_only,
+            kinds,
             &configured_popup_effects,
             &configured_popup_surface_policies,
             &mut self.state.popup_effect_cache,
@@ -5310,6 +5324,10 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
 
     fn fullscreen_active(&self) -> bool {
         self.fullscreen_window.is_some()
+    }
+
+    fn fullscreen_above_top(&self) -> bool {
+        self.fullscreen_above_top
     }
 
     fn offscreen_damage(

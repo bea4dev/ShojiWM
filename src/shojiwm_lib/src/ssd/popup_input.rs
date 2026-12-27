@@ -87,7 +87,7 @@ impl ShojiWM {
             return None;
         }
         let output_name = self.output_name_at_point(pos);
-        let windows = self.windows_top_to_bottom();
+        let windows = self.hit_test_windows_top_to_bottom();
         let eligible = |window: &Window| {
             self.window_decorations.get(window).filter(|decoration| {
                 self.decoration_takes_popup_input(decoration, output_name.as_deref())

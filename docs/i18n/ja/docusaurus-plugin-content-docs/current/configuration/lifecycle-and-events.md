@@ -99,7 +99,7 @@ COMPOSITOR.event.onFocus((window, focused) => {
 | --- | --- |
 | `onPointerMove(event)` / `onPointerMoveAsync(event)` | ポインターが移動したとき |
 | `onGestureSwipe(event)` / `onGestureSwipeAsync(event)` | マルチフィンガースワイプが進行したとき |
-| `onGesturePinch(event)` | タッチパッドのピンチが進行したとき。`scale` は開始時が 1 で、指を広げると大きくなります。ピンチがクライアントに届くことはありません |
+| `onGesturePinch(event)` | タッチパッドのピンチが進行したとき。`scale` は開始時が 1 で、指を広げると大きくなります。[消費](#ピンチとクライアント)しない限り、ポインターの下のクライアントにも届きます |
 | `onPointerRegion(event)` | [ポインター領域](./keybindings-and-pointer.md#ポインター領域)にポインターが入った・出た・押し込んだとき |
 | `onOutputChange(event)` | 出力が追加／削除／再構成されたとき |
 | `onInputDeviceChange(...)` | 入力デバイスのセットが変わったとき（ホットプラグ） |
@@ -128,3 +128,33 @@ COMPOSITOR.event.onPointerMove((event) => {
   hybridWM.onPointerMove(event);
 });
 ```
+
+### ピンチとクライアント
+
+ピンチは先に `onGesturePinch` のリスナーへ、続いてポインターの下のクライアントへ届き、
+クライアントはズームや回転に使います。設定側で使うピンチでは `event.consume()` を呼び、
+クライアントが同時に反応しないようにします。
+
+```ts
+COMPOSITOR.event.onGesturePinch((event) => {
+  if (event.fingers !== 4) return; // 2本指はクライアントのズーム
+  event.consume();
+  if (event.phase === "end" && event.scale < 0.8) openOverview();
+});
+```
+
+一度呼べば、そのピンチの最後まで有効です。
+
+| 消費した時点 | クライアントに届くもの |
+| --- | --- |
+| `begin` | なし |
+| それ以降 | そこまでのピンチと、その取り消し |
+| 消費しない | ピンチ全体 |
+
+どの場合も、リスナーにはすべての段階が届きます。`consume()` はリスナーの実行中だけ
+有効で、`await` の後やタイマーから呼んでも効果はありません。Rust では
+`on_gesture_pinch` の `event.consume()` です。`on_gesture_pinch_async` は実行が遅いため
+消費できません。
+
+スワイプはクライアントに届きません。[入力グラブ](./keybindings-and-pointer.md#入力グラブ)中に
+始まったピンチは、グラブだけに届きます。

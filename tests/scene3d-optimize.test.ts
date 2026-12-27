@@ -8,7 +8,7 @@ const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] as const;
 const camera = { projection: [...IDENTITY], view: [...IDENTITY] } as never;
 
 function optimizeOf(props: { optimize?: unknown }) {
-  const plan = serializeOutputComposition(jsx(Scene3D as never, { camera, ...props }) as never);
+  const plan = serializeOutputComposition(jsx(Scene3D as never, { camera, ...props } as never) as never);
   const [node] = plan.nodes;
   assert.equal(node.kind, "scene3d");
   return (node as { optimize?: Scene3DOptimizeOptions }).optimize;

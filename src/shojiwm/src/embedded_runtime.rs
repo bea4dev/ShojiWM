@@ -502,6 +502,7 @@ pub struct NativeInteractionResponse {
     pub request_id: u64,
     pub kind: NativeInteractionKind,
     pub invoked: bool,
+    pub consumed: bool,
     pub dirty: bool,
     pub dirty_window_ids: Vec<String>,
     pub dirty_managed_window_ids: Vec<String>,
@@ -525,6 +526,8 @@ struct WireNativeInteractionResponse {
     request_id: u64,
     kind: String,
     invoked: bool,
+    #[serde(default)]
+    consumed: bool,
     dirty: bool,
     dirty_window_ids: Vec<String>,
     #[serde(default)]
@@ -1428,6 +1431,7 @@ impl ShojiRuntimeBridge {
                     request_id: response.request_id,
                     kind,
                     invoked: response.invoked,
+                    consumed: response.consumed,
                     dirty: response.dirty,
                     dirty_window_ids: response.dirty_window_ids,
                     dirty_managed_window_ids: response.dirty_managed_window_ids,

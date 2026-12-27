@@ -1,8 +1,10 @@
-//! A mouse for driving the compositor's input path from a test.
+//! A mouse for driving the compositor's input path from a test. It pinches
+//! like a touchpad, too.
 
 use smithay::backend::input::{
-    AbsolutePositionEvent, ButtonState, Device, DeviceCapability, Event, InputBackend,
-    PointerButtonEvent, PointerMotionAbsoluteEvent, PointerMotionEvent, UnusedEvent,
+    AbsolutePositionEvent, ButtonState, Device, DeviceCapability, Event, GestureBeginEvent,
+    GestureEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+    InputBackend, PointerButtonEvent, PointerMotionAbsoluteEvent, PointerMotionEvent, UnusedEvent,
 };
 
 /// A mouse that moves by `PointerMotion` and jumps by `PointerMotionAbsolute`.
@@ -136,6 +138,74 @@ impl PointerButtonEvent<Mouse> for Button {
     }
 }
 
+pub struct PinchBegin {
+    pub time: u64,
+    pub fingers: u32,
+}
+
+pub struct PinchUpdate {
+    pub time: u64,
+    pub dx: f64,
+    pub dy: f64,
+    pub scale: f64,
+    pub rotation: f64,
+}
+
+pub struct PinchEnd {
+    pub time: u64,
+    pub cancelled: bool,
+}
+
+macro_rules! pinch_events {
+    ($($event:ty),*) => {$(
+        impl Event<Mouse> for $event {
+            fn time(&self) -> u64 {
+                self.time
+            }
+
+            fn device(&self) -> MouseDevice {
+                MouseDevice
+            }
+        }
+    )*};
+}
+
+pinch_events!(PinchBegin, PinchUpdate, PinchEnd);
+
+impl GestureBeginEvent<Mouse> for PinchBegin {
+    fn fingers(&self) -> u32 {
+        self.fingers
+    }
+}
+
+impl GesturePinchBeginEvent<Mouse> for PinchBegin {}
+
+impl GesturePinchUpdateEvent<Mouse> for PinchUpdate {
+    fn delta_x(&self) -> f64 {
+        self.dx
+    }
+
+    fn delta_y(&self) -> f64 {
+        self.dy
+    }
+
+    fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    fn rotation(&self) -> f64 {
+        self.rotation
+    }
+}
+
+impl GestureEndEvent<Mouse> for PinchEnd {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl GesturePinchEndEvent<Mouse> for PinchEnd {}
+
 impl InputBackend for Mouse {
     type Device = MouseDevice;
     type KeyboardKeyEvent = UnusedEvent;
@@ -146,9 +216,9 @@ impl InputBackend for Mouse {
     type GestureSwipeBeginEvent = UnusedEvent;
     type GestureSwipeUpdateEvent = UnusedEvent;
     type GestureSwipeEndEvent = UnusedEvent;
-    type GesturePinchBeginEvent = UnusedEvent;
-    type GesturePinchUpdateEvent = UnusedEvent;
-    type GesturePinchEndEvent = UnusedEvent;
+    type GesturePinchBeginEvent = PinchBegin;
+    type GesturePinchUpdateEvent = PinchUpdate;
+    type GesturePinchEndEvent = PinchEnd;
     type GestureHoldBeginEvent = UnusedEvent;
     type GestureHoldEndEvent = UnusedEvent;
     type TouchDownEvent = UnusedEvent;

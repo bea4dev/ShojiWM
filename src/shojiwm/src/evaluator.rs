@@ -787,6 +787,7 @@ struct RuntimePointerMoveAsyncResponse {
     kind: String,
     ok: bool,
     invoked: Option<bool>,
+    consumed: Option<bool>,
     dirty: Option<bool>,
     #[serde(rename = "dirtyWindowIds")]
     dirty_window_ids: Option<Vec<String>>,
@@ -828,6 +829,7 @@ fn runtime_interaction_response_from_native(
         kind: response.kind.as_str().to_owned(),
         ok: true,
         invoked: Some(response.invoked),
+        consumed: Some(response.consumed),
         dirty: Some(response.dirty),
         dirty_window_ids: Some(response.dirty_window_ids),
         dirty_managed_window_ids: Some(response.dirty_managed_window_ids),
@@ -893,6 +895,7 @@ fn interaction_invocation_from_response(
     .publish(host);
     DecorationPointerMoveAsyncInvocation {
         invoked: response.invoked.unwrap_or(false),
+        consumed: response.consumed.unwrap_or(false),
         dirty: response.dirty.unwrap_or(false),
         dirty_window_ids: response.dirty_window_ids.unwrap_or_default(),
         dirty_managed_window_ids: response.dirty_managed_window_ids.unwrap_or_default(),
@@ -1981,6 +1984,7 @@ impl EmbeddedDecorationEvaluator {
         Ok(Some((
             DecorationPointerMoveAsyncInvocation {
                 invoked: response.invoked.unwrap_or(false),
+                consumed: false,
                 dirty: response.dirty.unwrap_or(false),
                 dirty_window_ids: response.dirty_window_ids.unwrap_or_default(),
                 dirty_managed_window_ids: response.dirty_managed_window_ids.unwrap_or_default(),
@@ -2080,6 +2084,7 @@ impl EmbeddedDecorationEvaluator {
         Ok(Some((
             DecorationGestureSwipeAsyncInvocation {
                 invoked: response.invoked.unwrap_or(false),
+                consumed: false,
                 dirty: response.dirty.unwrap_or(false),
                 dirty_window_ids: response.dirty_window_ids.unwrap_or_default(),
                 dirty_managed_window_ids: response.dirty_managed_window_ids.unwrap_or_default(),
@@ -4873,6 +4878,12 @@ COMPOSITOR.event.onGestureSwipe(() => {});
 COMPOSITOR.event.onGestureSwipeAsync(() => {});
 COMPOSITOR.event.onGesturePinch((event) => {
   if (event.scale !== 1.5) throw new Error("scale");
+  if (event.fingers === 4) event.consume();
+  // A config update takes the JSON reply path.
+  if (event.fingers === 5) {
+    COMPOSITOR.key.bind("late", "Super+L", () => {});
+    event.consume();
+  }
 });
 COMPOSITOR.event.onWindowMove(() => {});
 COMPOSITOR.event.onWindowResize(() => {});
@@ -4938,12 +4949,19 @@ COMPOSITOR.event.onWindowResize(() => {});
             output_name: None,
             timestamp: 2,
         };
-        assert!(
-            evaluator
-                .gesture_pinch(&pinch, 2)
-                .expect("native pinch event should complete")
-                .invoked
-        );
+        for (fingers, consumed) in [(2, false), (4, true), (2, false), (5, true)] {
+            let invocation = evaluator
+                .gesture_pinch(
+                    &shojiwm_lib::ssd::GesturePinchEventSnapshot {
+                        fingers,
+                        ..pinch.clone()
+                    },
+                    2,
+                )
+                .expect("native pinch event should complete");
+            assert!(invocation.invoked);
+            assert_eq!(invocation.consumed, consumed, "{fingers} fingers");
+        }
 
         let gesture = GestureSwipeEventSnapshot {
             phase: GestureSwipePhaseSnapshot::Update,

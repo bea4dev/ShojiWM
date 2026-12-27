@@ -72,6 +72,7 @@ pub mod runtime_workspace;
 pub mod source_pick;
 pub mod ssd;
 pub mod state;
+pub mod toplevel_drag;
 pub mod virtual_input;
 pub mod virtual_keyboard;
 pub mod window_decoration;

@@ -338,6 +338,9 @@ pub struct DecorationWindowStateRequestInvocation {
 #[derive(Debug, Clone, Default)]
 pub struct DecorationPointerMoveAsyncInvocation {
     pub invoked: bool,
+    /// The config keeps the pinch this answers from clients. Only read for
+    /// `InputRequest::GesturePinch`.
+    pub consumed: bool,
     pub dirty: bool,
     pub dirty_window_ids: Vec<String>,
     pub dirty_managed_window_ids: Vec<String>,

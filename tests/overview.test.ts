@@ -8,9 +8,8 @@ import {
 import { dispatchInputGrabEvent } from "../packages/shoji_wm/src/input-grab";
 import { updateOutputState } from "../packages/shoji_wm/src/output";
 import { createReactiveWindow } from "../packages/shoji_wm/src/reactive-window";
-import { installSchedulerBridge } from "../packages/shoji_wm/src/scheduler";
+import { installSchedulerBridge, type PollHandle } from "../packages/shoji_wm/src/scheduler";
 import type {
-  PollHandle,
   WaylandWindowActions,
   WaylandWindowSnapshot,
 } from "../packages/shoji_wm/src/types";

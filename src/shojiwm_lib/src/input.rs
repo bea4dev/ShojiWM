@@ -37,10 +37,10 @@ use crate::{
         RuntimeInputGrabUpdate,
     },
     ssd::{
-        DecorationHitTestResult, GestureSwipeEventSnapshot, GestureSwipePhaseSnapshot,
-        LogicalPoint, PointerModifierStateSnapshot, PointerMoveEventSnapshot,
-        PointerMovePointSnapshot, ResizeEdges, RuntimeWindowAction, WindowAction,
-        WindowMoveSourceSnapshot, WindowResizeSourceSnapshot,
+        DecorationHitTestResult, DecorationInteractionKind, GestureSwipeEventSnapshot,
+        GestureSwipePhaseSnapshot, LogicalPoint, PointerModifierStateSnapshot,
+        PointerMoveEventSnapshot, PointerMovePointSnapshot, ResizeEdges, RuntimeWindowAction,
+        WindowAction, WindowMoveSourceSnapshot, WindowResizeSourceSnapshot,
     },
     state::{ShojiWM, TrackedDecorationInteractionTarget},
 };
@@ -303,6 +303,7 @@ impl ShojiWM {
     fn request_redraw_for_pointer_motion(&mut self) {
         self.last_pointer_motion_at = Some(std::time::Instant::now());
         self.sync_drag_state();
+        self.update_cursor_capture_sessions();
         // A drag view following the pointer is drawn with the scene, not on
         // the cursor plane: moving it takes a full frame.
         if self.dnd.has_pointer_anchored_views() {
@@ -537,6 +538,7 @@ impl ShojiWM {
             },
         );
         pointer.frame(self);
+        self.update_cursor_capture_sessions();
         self.schedule_redraw();
     }
 
@@ -1181,8 +1183,9 @@ impl ShojiWM {
         }
     }
 
-    /// Pinches go to the config only (no client takes them). Like a swipe, one
-    /// that began under an input grab belongs to the grab to its end.
+    /// Pinches go to the config, then to the client under the pointer unless
+    /// the config consumes them. Like a swipe, one that began under an input
+    /// grab belongs to the grab to its end.
     fn dispatch_gesture_pinch(
         &mut self,
         phase: GestureSwipePhaseSnapshot,
@@ -1228,7 +1231,12 @@ impl ShojiWM {
         let now_ms = std::time::Duration::from(self.clock.now()).as_millis() as u64;
         if self.runtime_gesture_pinch_enabled {
             match self.config_runtime.gesture_pinch(&event, now_ms) {
-                Ok(invocation) => self.handle_runtime_pointer_move_invocation(invocation),
+                Ok(invocation) => {
+                    if invocation.consumed {
+                        self.consume_client_pinch(timestamp as u32);
+                    }
+                    self.handle_runtime_pointer_move_invocation(invocation);
+                }
                 Err(error) => {
                     tracing::warn!(?error, "runtime gesture pinch event failed");
                 }
@@ -1237,6 +1245,32 @@ impl ShojiWM {
         if self.runtime_gesture_pinch_async_enabled {
             self.config_runtime.gesture_pinch_async(event, now_ms);
         }
+    }
+
+    /// The pointer, while a pinch is in progress that clients take part in: no
+    /// input grab holds it and the config has not consumed it.
+    fn client_pinch_pointer(&self) -> Option<smithay::input::pointer::PointerHandle<Self>> {
+        let pinch = self.runtime_gesture_pinch.as_ref()?;
+        (!pinch.grabbed && !pinch.consumed).then(|| self.seat.get_pointer())?
+    }
+
+    /// Keep the rest of the pinch from clients. One that already saw it begin
+    /// is told it was cancelled.
+    fn consume_client_pinch(&mut self, time: u32) {
+        let Some(pointer) = self.client_pinch_pointer() else {
+            return;
+        };
+        if let Some(pinch) = self.runtime_gesture_pinch.as_mut() {
+            pinch.consumed = true;
+        }
+        pointer.gesture_pinch_end(
+            self,
+            &smithay::input::pointer::GesturePinchEndEvent {
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+                cancelled: true,
+            },
+        );
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -2152,6 +2186,19 @@ impl ShojiWM {
                             .surface
                             .as_ref()
                             .map(|(surface, _)| surface.clone());
+                        // `onMiddleClick` takes the press the way a button's `onClick`
+                        // would: no click, move or resize below it runs as well.
+                        let hit = (button == 274)
+                            .then(|| {
+                                self.middle_click_handler_at(&window, pointer.current_location())
+                            })
+                            .flatten()
+                            .map(|handler| {
+                                DecorationHitTestResult::Action(WindowAction::RuntimeHandler(
+                                    handler,
+                                ))
+                            })
+                            .unwrap_or(hit);
                         self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
 
                         match hit {
@@ -2731,6 +2778,7 @@ impl ShojiWM {
                     fingers: event.fingers(),
                     scale: 1.0,
                     grabbed: self.runtime_input_grab.is_some(),
+                    consumed: false,
                 });
                 self.dispatch_gesture_pinch(
                     GestureSwipePhaseSnapshot::Begin,
@@ -2739,6 +2787,16 @@ impl ShojiWM {
                     0.0,
                     0.0,
                 );
+                if let Some(pointer) = self.client_pinch_pointer() {
+                    pointer.gesture_pinch_begin(
+                        self,
+                        &smithay::input::pointer::GesturePinchBeginEvent {
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time_msec(),
+                            fingers: event.fingers(),
+                        },
+                    );
+                }
             }
             InputEvent::GesturePinchUpdate { event, .. } => {
                 if let Some(pinch) = self.runtime_gesture_pinch.as_mut() {
@@ -2751,6 +2809,17 @@ impl ShojiWM {
                     event.delta_x(),
                     event.delta_y(),
                 );
+                if let Some(pointer) = self.client_pinch_pointer() {
+                    pointer.gesture_pinch_update(
+                        self,
+                        &smithay::input::pointer::GesturePinchUpdateEvent {
+                            time: event.time_msec(),
+                            delta: event.delta(),
+                            scale: event.scale(),
+                            rotation: event.rotation(),
+                        },
+                    );
+                }
             }
             InputEvent::GesturePinchEnd { event, .. } => {
                 let phase = if event.cancelled() {
@@ -2759,6 +2828,16 @@ impl ShojiWM {
                     GestureSwipePhaseSnapshot::End
                 };
                 self.dispatch_gesture_pinch(phase, u64::from(event.time_msec()), 0.0, 0.0, 0.0);
+                if let Some(pointer) = self.client_pinch_pointer() {
+                    pointer.gesture_pinch_end(
+                        self,
+                        &smithay::input::pointer::GesturePinchEndEvent {
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time_msec(),
+                            cancelled: event.cancelled(),
+                        },
+                    );
+                }
                 self.runtime_gesture_pinch = None;
             }
             InputEvent::DeviceAdded { device }
@@ -3277,7 +3356,7 @@ impl ShojiWM {
             .cloned()
     }
 
-    fn window_for_pointer_surface(
+    pub(crate) fn window_for_pointer_surface(
         &self,
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     ) -> Option<smithay::desktop::Window> {
@@ -3602,13 +3681,14 @@ impl ShojiWM {
     fn tracked_decoration_interaction_target_under(
         &self,
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
+        kind: DecorationInteractionKind,
     ) -> Option<TrackedDecorationInteractionTarget> {
         let pointer_contents = self.pointer_contents_at(pos);
         if pointer_contents.layer.is_some() {
             return None;
         }
 
-        let (window, target) = self.decoration_interaction_target_under(pos)?;
+        let (window, target) = self.decoration_interaction_target_under(pos, kind)?;
         self.pointer_allows_window_interaction(
             pointer_contents
                 .surface
@@ -3624,7 +3704,7 @@ impl ShojiWM {
     }
 
     /// The hovered decoration nodes at `pos`: the innermost node with
-    /// handlers, or the whole chain inside an interactive `<Popup>`.
+    /// `onHoverChange`, or the whole chain inside an interactive `<Popup>`.
     fn tracked_decoration_hover_targets_under(
         &self,
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
@@ -3633,7 +3713,9 @@ impl ShojiWM {
         if pointer_contents.layer.is_some() {
             return Vec::new();
         }
-        let Some((window, targets)) = self.decoration_interaction_targets_under(pos) else {
+        let Some((window, targets)) =
+            self.decoration_interaction_targets_under(pos, DecorationInteractionKind::Hover)
+        else {
             return Vec::new();
         };
         if !self.pointer_allows_window_interaction(
@@ -3648,7 +3730,6 @@ impl ShojiWM {
         let window_id = self.snapshot_window(&window).id;
         targets
             .into_iter()
-            .filter(|target| target.handlers.hover_change.is_some())
             .map(|target| TrackedDecorationInteractionTarget {
                 window: window.clone(),
                 window_id: window_id.clone(),
@@ -3697,8 +3778,7 @@ impl ShojiWM {
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) {
         let next = self
-            .tracked_decoration_interaction_target_under(pos)
-            .filter(|target| target.target.handlers.active_change.is_some());
+            .tracked_decoration_interaction_target_under(pos, DecorationInteractionKind::Active);
         if self
             .decoration_active_target
             .as_ref()
@@ -3720,6 +3800,19 @@ impl ShojiWM {
             }
             self.decoration_active_target = Some(next_target);
         }
+    }
+
+    /// The `onMiddleClick` handler of `window`'s decoration at `pos`.
+    fn middle_click_handler_at(
+        &self,
+        window: &Window,
+        pos: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) -> Option<String> {
+        let (target_window, target) =
+            self.decoration_interaction_target_under(pos, DecorationInteractionKind::MiddleClick)?;
+        (target_window == *window)
+            .then_some(target.handlers.middle_click)
+            .flatten()
     }
 
     fn release_decoration_active_target(&mut self) {

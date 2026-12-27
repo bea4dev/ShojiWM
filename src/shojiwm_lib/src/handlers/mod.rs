@@ -57,8 +57,8 @@ use smithay::wayland::image_capture_source::{
     OutputCaptureSourceState, ToplevelCaptureSourceHandler, ToplevelCaptureSourceState,
 };
 use smithay::wayland::image_copy_capture::{
-    BufferConstraints, CaptureFailureReason, Frame, FrameRef, ImageCopyCaptureHandler,
-    ImageCopyCaptureState, Session, SessionRef,
+    BufferConstraints, CaptureFailureReason, CursorSession, CursorSessionRef, Frame, FrameRef,
+    ImageCopyCaptureHandler, ImageCopyCaptureState, Session, SessionRef,
 };
 use smithay::output::WeakOutput;
 use smithay::{backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma}};
@@ -208,6 +208,7 @@ impl PointerConstraintsHandler for ShojiWM {
         };
         if focused_surface == surface {
             pointer.set_location(*surface_origin + location);
+            self.update_cursor_capture_sessions();
         }
     }
 }
@@ -487,7 +488,132 @@ impl ImageCopyCaptureHandler for ShojiWM {
                 self.image_copy_capture_sessions.remove(&source_id);
             }
         }
+        self.image_copy_capture_state.cleanup();
     }
+
+    fn cursor_capture_constraints(
+        &mut self,
+        source: &ImageCaptureSource,
+        _pointer: &smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer,
+    ) -> Option<BufferConstraints> {
+        // Smithay keeps a cursor session only when it has constraints. No
+        // client sees these: the session for the cursor's image is stopped
+        // from the start (see `new_cursor_session`), so any size does.
+        resolve_source_size(self, source)?;
+        Some(BufferConstraints {
+            size: (1, 1).into(),
+            shm: vec![smithay::reexports::wayland_server::protocol::wl_shm::Format::Argb8888],
+            dma: None,
+        })
+    }
+
+    fn new_cursor_session(&mut self, session: CursorSession) {
+        self.image_copy_cursor_sessions.push(session.as_ref());
+        // The cursor's image is not rendered yet. Stopping the session tells
+        // a client that asks for it so, where a failed frame would tell it to
+        // retry. Enter, position and leave are sent all the same.
+        session.stop();
+        self.image_copy_capture_state.cleanup();
+        // A client asks where the pointer is now, not at its next motion.
+        self.update_cursor_capture_sessions();
+    }
+
+    fn cursor_session_destroyed(&mut self, session: CursorSessionRef) {
+        self.image_copy_cursor_sessions.retain(|s| *s != session);
+    }
+}
+
+impl ShojiWM {
+    /// Tell every cursor capture session where the pointer is on its source,
+    /// or that it left it. Runs after the pointer moves and, for what moves
+    /// under a still pointer, with every decoration refresh; smithay sends
+    /// events only for changes.
+    pub fn update_cursor_capture_sessions(&mut self) {
+        if self.image_copy_cursor_sessions.is_empty() {
+            return;
+        }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let location = pointer.current_location();
+        let window = self.shown_window_under(location);
+        for session in &self.image_copy_cursor_sessions {
+            let position =
+                cursor_position_on_source(self, &session.source(), location, window.as_ref());
+            session.set_cursor_pos(position);
+        }
+    }
+
+    /// The window whose content the user sees at `location`: not one that is
+    /// hidden, or covered there by another window, a layer surface or the
+    /// lock screen.
+    fn shown_window_under(
+        &self,
+        location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) -> Option<smithay::desktop::Window> {
+        if self.session_lock_active {
+            return None;
+        }
+        let (surface, _) = self.surface_under(location)?;
+        self.window_for_pointer_surface(&surface)
+    }
+}
+
+/// The pointer's place in the buffer a capture of `source` produces, or
+/// `None` when the pointer is not on it. `window_under` is the window shown
+/// under the pointer. Captures are rendered upright (see
+/// `image_copy_capture_render`), so the place is the logical offset scaled to
+/// the buffer's size, with no transform.
+fn cursor_position_on_source(
+    state: &ShojiWM,
+    source: &ImageCaptureSource,
+    location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    window_under: Option<&smithay::desktop::Window>,
+) -> Option<smithay::utils::Point<i32, smithay::utils::Buffer>> {
+    let size = resolve_source_size(state, source)?;
+    let (offset, area) = if let Some(output) = source
+        .user_data()
+        .get::<WeakOutput>()
+        .and_then(|weak| weak.upgrade())
+    {
+        let geometry = state.space.output_geometry(&output)?;
+        (location - geometry.loc.to_f64(), geometry.size)
+    } else {
+        let handle = source
+            .user_data()
+            .get::<smithay::wayland::foreign_toplevel_list::ForeignToplevelWeakHandle>()?
+            .upgrade()?;
+        let window = window_under.filter(|window| {
+            window
+                .user_data()
+                .get::<ForeignToplevelHandle>()
+                .is_some_and(|h| h.matches(&handle))
+        })?;
+        // A capture shows the window's own content, whatever scale or offset
+        // the config draws it at.
+        let location = match state.window_decorations.get(window) {
+            Some(decoration) => crate::backend::visual::inverse_transform_point(
+                location,
+                decoration.layout.root.rect,
+                decoration.visual_transform,
+            ),
+            None => location,
+        };
+        // The space places the window's surface; the capture starts at the
+        // window geometry, inside the shadows a client draws itself.
+        let geometry = window.geometry();
+        let origin = state.space.element_location(window)? + geometry.loc;
+        (location - origin.to_f64(), geometry.size)
+    };
+    if area.w <= 0 || area.h <= 0 {
+        return None;
+    }
+    let x = (offset.x * f64::from(size.w) / f64::from(area.w)).floor() as i32;
+    let y = (offset.y * f64::from(size.h) / f64::from(area.h)).floor() as i32;
+    if x < 0 || y < 0 || x >= size.w || y >= size.h {
+        return None;
+    }
+    Some((x, y).into())
 }
 
 /// Resolve an `ImageCaptureSource` to its natural buffer size. Returns `None`
@@ -1136,6 +1262,7 @@ crate::delegate_hyprland_toplevel_export!(ShojiWM);
 crate::delegate_tearing_control!(ShojiWM);
 crate::delegate_output_power!(ShojiWM);
 crate::delegate_gamma_control!(ShojiWM);
+crate::delegate_toplevel_drag!(ShojiWM);
 crate::delegate_virtual_pointer!(ShojiWM);
 crate::delegate_virtual_keyboard!(ShojiWM);
 

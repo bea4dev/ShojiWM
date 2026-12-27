@@ -156,7 +156,12 @@ export interface WindowMoveRect {
   height: number;
 }
 
-export type WindowMoveSource = "ssd" | "modifier" | "client-csd" | "xwayland";
+export type WindowMoveSource =
+  | "ssd"
+  | "modifier"
+  | "client-csd"
+  | "xwayland"
+  | "toplevel-drag";
 export type WindowMovePhase = "start" | "update" | "end" | "cancel";
 
 export interface WindowMoveEvent {
@@ -362,7 +367,26 @@ export interface GesturePinchEvent {
   timestamp: number;
 }
 
-export type GesturePinchListener = (event: GesturePinchEvent) => void;
+/**
+ * A pinch as `onGesturePinch` gets it: the client under the pointer receives
+ * it too, unless a listener consumes it.
+ * `onGesturePinch` に届くピンチ。リスナーが消費しない限り、ポインターの下の
+ * クライアントにも届きます。
+ */
+export interface ConsumableGesturePinchEvent extends GesturePinchEvent {
+  /**
+   * Keep this pinch from the client, to its end; one call is enough. Call it on
+   * `begin` and the client sees nothing of the pinch; later, the client is told
+   * the pinch was cancelled. Only counts while the listener runs: a call after
+   * an `await` or from a timer does nothing.
+   * このピンチを最後までクライアントに渡しません（一度呼べば十分です）。`begin` で
+   * 呼べばクライアントには何も届かず、途中で呼ぶとピンチの取り消しが伝わります。
+   * リスナーの実行中だけ有効で、`await` の後やタイマーから呼んでも効果はありません。
+   */
+  consume(): void;
+}
+
+export type GesturePinchListener = (event: ConsumableGesturePinchEvent) => void;
 
 export interface RuntimeEventConfig {
   pointerMove: boolean;
@@ -620,17 +644,22 @@ export interface CompositorEventController {
    */
   onGestureSwipeAsync(listener: GestureSwipeAsyncListener): () => void;
   /**
-   * Fires synchronously on each phase of a touchpad pinch. Clients never
-   * receive pinches. A pinch that begins under an input grab goes to the
-   * grab's `onPinch` instead.
+   * Fires synchronously on each phase of a touchpad pinch. The client under
+   * the pointer receives the pinch too (to zoom, say): call `event.consume()`
+   * on the pinches the config uses itself. A pinch that begins under an input
+   * grab goes to the grab's `onPinch` instead.
    *
-   * タッチパッドのピンチの各段階で同期的に呼ばれます。ピンチがクライアントに届くことは
-   * ありません。入力グラブ中に始まったピンチは、グラブの `onPinch` に届きます。
+   * タッチパッドのピンチの各段階で同期的に呼ばれます。ピンチはポインターの下の
+   * クライアントにも届きます（ズームなど）。設定側で使うピンチでは
+   * `event.consume()` を呼んでください。入力グラブ中に始まったピンチは、グラブの
+   * `onPinch` に届きます。
    *
    * @example
    * ```ts
    * COMPOSITOR.event.onGesturePinch((event) => {
-   *   if (event.fingers === 4 && event.phase === "end" && event.scale < 0.8) {
+   *   if (event.fingers !== 4) return; // two fingers zoom in the client
+   *   event.consume();
+   *   if (event.phase === "end" && event.scale < 0.8) {
    *     openOverview();
    *   }
    * });
@@ -732,7 +761,7 @@ export interface CompositorEventController {
   /** @internal */
   emitGestureSwipeAsync(event: GestureSwipeEvent): Promise<boolean>;
   /** @internal */
-  emitGesturePinch(event: GesturePinchEvent): boolean;
+  emitGesturePinch(event: GesturePinchEvent): { invoked: boolean; consumed: boolean };
   /** @internal */
   emitPointerRegion(event: PointerRegionEvent): boolean;
   /** @internal */
@@ -1061,12 +1090,19 @@ export function createCompositorEventController(): CompositorEventController {
     },
     emitGesturePinch(event) {
       if (gesturePinchListeners.size === 0) {
-        return false;
+        return { invoked: false, consumed: false };
       }
+      let consumed = false;
+      const consumable: ConsumableGesturePinchEvent = {
+        ...event,
+        consume() {
+          consumed = true;
+        },
+      };
       for (const listener of gesturePinchListeners) {
-        listener(event);
+        listener(consumable);
       }
-      return true;
+      return { invoked: true, consumed };
     },
     async emitGestureSwipeAsync(event) {
       if (gestureSwipeAsyncListeners.size === 0) {

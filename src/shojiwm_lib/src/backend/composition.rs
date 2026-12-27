@@ -81,6 +81,14 @@ impl LayerKind {
         }
     }
 
+    /// Every layer, front to back.
+    pub const ALL: [LayerKind; 4] = [
+        LayerKind::Overlay,
+        LayerKind::Top,
+        LayerKind::Bottom,
+        LayerKind::Background,
+    ];
+
     /// Top and Overlay draw above windows in the default stacking.
     pub fn is_upper(self) -> bool {
         matches!(self, LayerKind::Top | LayerKind::Overlay)
@@ -881,10 +889,11 @@ pub trait CompositionScene {
         below: &[BelowNode<'_>],
     ) -> Result<Vec<Self::Element>, Box<dyn std::error::Error>>;
 
+    /// Popups of the layers in `kinds` (front to back).
     fn layer_popups(
         &mut self,
         ctx: &SceneContext,
-        overlay_only: bool,
+        kinds: &[LayerKind],
     ) -> Result<Vec<Self::Element>, Box<dyn std::error::Error>>;
 
     /// `below` is what the plan draws under the windows, nearest first.
@@ -898,6 +907,16 @@ pub trait CompositionScene {
     /// Whether a fullscreen window owns the output's stack this frame, hiding
     /// Top, the lower layers and the windows below it.
     fn fullscreen_active(&self) -> bool {
+        false
+    }
+
+    /// Whether the topmost window of the output is fullscreen, which puts the
+    /// layers in front of the window stack behind it, Overlay excepted. It
+    /// holds whenever [`Self::fullscreen_active`] does, and also while the
+    /// window does not own the stack (it does not cover the output, it
+    /// animates, a window closes). Those layers then show where no window
+    /// covers them, which is also where they take the pointer.
+    fn fullscreen_above_top(&self) -> bool {
         false
     }
 
@@ -1190,16 +1209,20 @@ impl<'p> Builder<'p> {
         nodes: &[CompositionNode],
         path: &str,
     ) -> Result<BuiltScene<S::Element>, Box<dyn std::error::Error>> {
-        // Only the output's own stack has a fullscreen window. Like the
-        // default stacking always did, it hides Top layers and everything
-        // below the window stack.
-        let fullscreen_stack = (ctx.primary && scene.fullscreen_active())
+        // Only the output's own stack has a fullscreen window. The layers in
+        // front of it, Overlay excepted, go behind it, and when it owns the
+        // stack nothing below the window stack is drawn.
+        let output_stack = ctx
+            .primary
             .then(|| {
                 nodes.iter().rposition(|node| {
                     matches!(node, CompositionNode::Windows { windows: None, .. })
                 })
             })
             .flatten();
+        let fullscreen_stack = output_stack.filter(|_| scene.fullscreen_active());
+        let above_top =
+            output_stack.filter(|_| scene.fullscreen_active() || scene.fullscreen_above_top());
         let fullscreen = fullscreen_stack.is_some();
         let first = fullscreen_stack.unwrap_or(0);
         // Back to front first: what the plan draws itself, so the layers and
@@ -1209,19 +1232,15 @@ impl<'p> Builder<'p> {
         for (index, node) in nodes.iter().enumerate().skip(first) {
             made[index] = self.composite(scene, targets, ctx, node, &format!("{path}/{index}"))?;
         }
+        let steps = stacking(nodes, above_top, fullscreen);
         let mut elements = Vec::new();
         let mut below_layers = None;
         let mut covers_fullscreen = false;
-        for index in (first..nodes.len()).rev() {
+        for (position, step) in steps.iter().enumerate().rev() {
             let before = elements.len();
-            match &nodes[index] {
-                CompositionNode::Layers { layers } => {
-                    let below = below_nodes(&nodes[..index], &made[..index]);
-                    // Front to back: the plan lists layers back to front.
-                    let mut kinds: Vec<LayerKind> = layers.iter().rev().copied().collect();
-                    if fullscreen {
-                        kinds.retain(|kind| *kind == LayerKind::Overlay);
-                    }
+            match step {
+                Step::Layers(kinds) => {
+                    let below = below_steps(&steps[..position], &made);
                     // Upper and lower layers come from separate passes; keep
                     // the requested order by building runs of each.
                     let mut runs = Vec::new();
@@ -1245,22 +1264,19 @@ impl<'p> Builder<'p> {
                         elements.extend(scene.layers(ctx, kinds, &run_below)?);
                     }
                 }
-                CompositionNode::LayerPopups => {
-                    elements.extend(scene.layer_popups(ctx, fullscreen)?);
+                Step::LayerPopups(kinds) => {
+                    elements.extend(scene.layer_popups(ctx, kinds)?);
                 }
-                CompositionNode::Windows {
-                    windows,
+                Step::Windows {
+                    selection,
                     offset_x,
                     offset_y,
+                    ..
                 } => {
                     if below_layers.is_none() {
                         below_layers = Some(elements.len());
                     }
-                    let below = below_nodes(&nodes[..index], &made[..index]);
-                    let selection = match windows {
-                        Some(ids) => WindowSelection::Ids(ids),
-                        None => WindowSelection::Output,
-                    };
+                    let below = below_steps(&steps[..position], &made);
                     let shifted;
                     let window_ctx = if *offset_x != 0 || *offset_y != 0 {
                         shifted = SceneContext {
@@ -1279,16 +1295,18 @@ impl<'p> Builder<'p> {
                         ctx
                     };
                     timescope::scope!("composition windows");
-                    elements.extend(scene.windows(window_ctx, selection, &below)?);
+                    elements.extend(scene.windows(window_ctx, *selection, &below)?);
                 }
-                CompositionNode::TextureView { .. }
-                | CompositionNode::Solid { .. }
-                | CompositionNode::Scene3d(_) => {
-                    elements.extend(made[index].drain(..).map(|(element, _)| element));
+                Step::Composited(index) => {
+                    elements.extend(made[*index].drain(..).map(|(element, _)| element));
                 }
             }
             if fullscreen && below_layers.is_none() && elements.len() > before {
                 covers_fullscreen = true;
+            }
+            // The fullscreen window owns the stack: it hides the rest.
+            if matches!(step, Step::Windows { index, .. } if fullscreen_stack == Some(*index)) {
+                break;
             }
         }
         Ok(BuiltScene {
@@ -1609,37 +1627,121 @@ fn rect_key(rect: Rectangle<i32, Physical>) -> (i32, i32, i32, i32) {
     (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h)
 }
 
-/// What `nodes` (the nodes below one, back to front) draw, nearest first.
-/// `made` holds what [`Builder::composite`] drew for each of them.
-fn below_nodes<'a, E>(
-    nodes: &'a [CompositionNode],
-    made: &[Vec<(E, Composited)>],
-) -> Vec<BelowNode<'a>> {
-    let mut below = Vec::new();
-    for (node, made) in nodes.iter().zip(made).rev() {
+/// One thing a build draws, in the order it stacks this frame.
+enum Step<'a> {
+    /// Front to back.
+    Layers(Vec<LayerKind>),
+    /// Popups of these layers, front to back.
+    LayerPopups(Vec<LayerKind>),
+    /// The window node at `index`.
+    Windows {
+        index: usize,
+        selection: WindowSelection<'a>,
+        offset_x: i32,
+        offset_y: i32,
+    },
+    /// The node at this index, which the plan draws itself.
+    Composited(usize),
+}
+
+/// The order `nodes` stack in, back to front. While a fullscreen window tops
+/// the window stack at `above_top`, the layers listed after that stack move
+/// right behind it, with their popups; Overlay stays where the plan has it.
+/// That is where hit testing looks for them too (`ShojiWM::surface_under`).
+/// A window that owns the stack covers them, so they are left out.
+fn stacking(
+    nodes: &[CompositionNode],
+    above_top: Option<usize>,
+    owns_stack: bool,
+) -> Vec<Step<'_>> {
+    let mut steps = Vec::with_capacity(nodes.len() + 2);
+    let mut behind = Vec::new();
+    let mut stack_position = 0;
+    // Layers the plan already draws below the stack.
+    let mut drawn_below: Vec<LayerKind> = Vec::new();
+    let split = |kinds: Vec<LayerKind>| -> (Vec<LayerKind>, Vec<LayerKind>) {
+        kinds
+            .into_iter()
+            .partition(|kind| *kind == LayerKind::Overlay)
+    };
+    for (index, node) in nodes.iter().enumerate() {
+        let before_fullscreen = above_top.is_some_and(|stack| index > stack);
         match node {
+            CompositionNode::Layers { layers } => {
+                // The plan lists layers back to front.
+                let mut kinds: Vec<LayerKind> = layers.iter().rev().copied().collect();
+                if before_fullscreen {
+                    let (front, mut moved) = split(kinds);
+                    moved.retain(|kind| !drawn_below.contains(kind));
+                    behind.push(Step::Layers(moved));
+                    kinds = front;
+                } else {
+                    drawn_below.extend(&kinds);
+                }
+                steps.push(Step::Layers(kinds));
+            }
+            CompositionNode::LayerPopups => {
+                let mut kinds = LayerKind::ALL.to_vec();
+                if before_fullscreen {
+                    let (front, moved) = split(kinds);
+                    behind.push(Step::LayerPopups(moved));
+                    kinds = front;
+                }
+                steps.push(Step::LayerPopups(kinds));
+            }
             CompositionNode::Windows {
                 windows,
                 offset_x,
                 offset_y,
-            } => below.push(BelowNode::Windows {
-                selection: match windows {
-                    Some(ids) => WindowSelection::Ids(ids),
-                    None => WindowSelection::Output,
-                },
-                offset: (*offset_x, *offset_y).into(),
-            }),
-            CompositionNode::Layers { layers } => {
-                below.push(BelowNode::Layers(layers.iter().rev().copied().collect()))
+            } => {
+                if above_top == Some(index) {
+                    stack_position = steps.len();
+                }
+                steps.push(Step::Windows {
+                    index,
+                    selection: match windows {
+                        Some(ids) => WindowSelection::Ids(ids),
+                        None => WindowSelection::Output,
+                    },
+                    offset_x: *offset_x,
+                    offset_y: *offset_y,
+                });
             }
             CompositionNode::TextureView { .. }
             | CompositionNode::Solid { .. }
-            | CompositionNode::Scene3d(_) => below.extend(
-                made.iter()
+            | CompositionNode::Scene3d(_) => steps.push(Step::Composited(index)),
+        }
+    }
+    if !owns_stack {
+        steps.splice(stack_position..stack_position, behind);
+    }
+    steps.retain(|step| !matches!(step, Step::Layers(kinds) if kinds.is_empty()));
+    steps
+}
+
+/// `steps` (back to front) as the backdrops above them see them, nearest
+/// first.
+fn below_steps<'a, E>(steps: &[Step<'a>], made: &[Vec<(E, Composited)>]) -> Vec<BelowNode<'a>> {
+    let mut below = Vec::new();
+    for step in steps.iter().rev() {
+        match step {
+            Step::Windows {
+                selection,
+                offset_x,
+                offset_y,
+                ..
+            } => below.push(BelowNode::Windows {
+                selection: *selection,
+                offset: (*offset_x, *offset_y).into(),
+            }),
+            Step::Layers(kinds) => below.push(BelowNode::Layers(kinds.clone())),
+            Step::Composited(index) => below.extend(
+                made[*index]
+                    .iter()
                     .map(|(_, composited)| BelowNode::Composited(composited.clone())),
             ),
             // Backdrops never sampled popups.
-            CompositionNode::LayerPopups => {}
+            Step::LayerPopups(_) => {}
         }
     }
     below
@@ -1912,6 +2014,7 @@ mod tests {
     /// what produced it (its id is unused).
     struct FakeScene {
         fullscreen: bool,
+        above_top: bool,
         log: Vec<String>,
     }
 
@@ -1947,9 +2050,9 @@ mod tests {
         fn layer_popups(
             &mut self,
             _ctx: &SceneContext,
-            overlay_only: bool,
+            kinds: &[LayerKind],
         ) -> Result<Vec<Self::Element>, Box<dyn std::error::Error>> {
-            Ok(self.tag(format!("popups overlay_only={overlay_only}")))
+            Ok(self.tag(format!("popups{kinds:?}")))
         }
 
         fn windows(
@@ -1963,6 +2066,10 @@ mod tests {
 
         fn fullscreen_active(&self) -> bool {
             self.fullscreen
+        }
+
+        fn fullscreen_above_top(&self) -> bool {
+            self.above_top
         }
 
         fn texture(&self, _: ExactTextureElement) -> Self::Element {
@@ -1994,8 +2101,17 @@ mod tests {
     }
 
     fn walk(plan: &OutputComposition, fullscreen: bool) -> (Vec<String>, usize, bool) {
+        walk_with(plan, fullscreen, fullscreen)
+    }
+
+    fn walk_with(
+        plan: &OutputComposition,
+        fullscreen: bool,
+        above_top: bool,
+    ) -> (Vec<String>, usize, bool) {
         let mut scene = FakeScene {
             fullscreen,
+            above_top,
             log: Vec::new(),
         };
         let ctx = SceneContext {
@@ -2016,7 +2132,7 @@ mod tests {
         assert_eq!(
             log,
             [
-                "popups overlay_only=false",
+                "popups[Overlay, Top, Bottom, Background]",
                 // What their backdrops always sampled.
                 "layers[Overlay, Top] over [Output, [Bottom, Background]]",
                 "windows Output over [[Bottom, Background]]",
@@ -2033,7 +2149,7 @@ mod tests {
         assert_eq!(
             log,
             [
-                "popups overlay_only=true",
+                "popups[Overlay]",
                 "layers[Overlay] over [Output, [Bottom, Background]]",
                 "windows Output over [[Bottom, Background]]",
             ]
@@ -2042,6 +2158,57 @@ mod tests {
         assert!(
             covers,
             "anything in front of the fullscreen window forces compositing"
+        );
+    }
+
+    #[test]
+    fn a_fullscreen_window_that_does_not_own_the_stack_has_the_bar_behind_it() {
+        // The window is fullscreen but cannot take the fast path (it does not
+        // cover the output, or it animates): the scene below it is drawn, and
+        // the bar with it, so it shows where the window leaves it uncovered.
+        let (log, below_layers, covers) =
+            walk_with(&OutputComposition::default_plan(), false, true);
+        assert_eq!(
+            log,
+            [
+                "popups[Overlay]",
+                "layers[Overlay] over [Output, [Top], [Bottom, Background]]",
+                "windows Output over [[Top], [Bottom, Background]]",
+                "popups[Top, Bottom, Background]",
+                "layers[Top] over [[Bottom, Background]]",
+                "layers[Bottom, Background] over []",
+            ]
+        );
+        assert_eq!(below_layers, 2);
+        assert!(!covers, "only a stack the window owns is covered");
+    }
+
+    #[test]
+    fn a_layer_the_plan_also_draws_below_the_windows_is_not_drawn_twice_there() {
+        let plan = OutputComposition {
+            nodes: vec![
+                CompositionNode::Layers {
+                    layers: vec![LayerKind::Top],
+                },
+                CompositionNode::Windows {
+                    windows: None,
+                    offset_x: 0,
+                    offset_y: 0,
+                },
+                CompositionNode::Layers {
+                    layers: vec![LayerKind::Top, LayerKind::Overlay],
+                },
+            ],
+            textures: vec![],
+        };
+        let (log, _, _) = walk_with(&plan, false, true);
+        assert_eq!(
+            log,
+            [
+                "layers[Overlay] over [Output, [Top]]",
+                "windows Output over [[Top]]",
+                "layers[Top] over []",
+            ]
         );
     }
 

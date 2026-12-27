@@ -16,7 +16,7 @@
 //! inside callbacks.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     sync::{Arc, Mutex},
@@ -43,12 +43,13 @@ use shojiwm_lib::{
         RuntimeWorkspaceCreateEvent, RuntimeWorkspaceMoveWindowEvent,
     },
     ssd::{
-        GestureSwipeEventSnapshot, PointerMoveEventSnapshot, PopupParentKindSnapshot,
-        SurfacePolicy, WaylandLayerSnapshot, WaylandOutputSnapshot, WaylandPopupSnapshot,
-        WaylandWindowSnapshot, WindowActivateRequestEventSnapshot, WindowDecorationClientSnapshot,
-        WindowDecorationModeSnapshot, WindowDecorationPolicyContextSnapshot,
-        WindowFullscreenRequestEventSnapshot, WindowMaximizeRequestEventSnapshot,
-        WindowMinimizeRequestEventSnapshot, WindowMoveEventSnapshot, WindowResizeEventSnapshot,
+        GesturePinchEventSnapshot, GestureSwipeEventSnapshot, PointerMoveEventSnapshot,
+        PopupParentKindSnapshot, SurfacePolicy, WaylandLayerSnapshot, WaylandOutputSnapshot,
+        WaylandPopupSnapshot, WaylandWindowSnapshot, WindowActivateRequestEventSnapshot,
+        WindowDecorationClientSnapshot, WindowDecorationModeSnapshot,
+        WindowDecorationPolicyContextSnapshot, WindowFullscreenRequestEventSnapshot,
+        WindowMaximizeRequestEventSnapshot, WindowMinimizeRequestEventSnapshot,
+        WindowMoveEventSnapshot, WindowResizeEventSnapshot,
         window_model::{LayerEdgeSnapshot, LayerExclusiveZoneSnapshot, LayerKindSnapshot},
     },
 };
@@ -132,6 +133,42 @@ pub struct EnableEvent {
 pub struct DisableEvent {
     /// `"shutdown"` when the compositor exits.
     pub reason: String,
+}
+
+/// Passed to [`EventController::on_gesture_pinch`] listeners. Reads like the
+/// snapshot it wraps: `event.phase`, `event.scale`, ...
+#[derive(Debug)]
+pub struct GesturePinchEvent {
+    snapshot: GesturePinchEventSnapshot,
+    consumed: Cell<bool>,
+}
+
+impl GesturePinchEvent {
+    pub(crate) fn new(snapshot: GesturePinchEventSnapshot) -> Self {
+        Self {
+            snapshot,
+            consumed: Cell::new(false),
+        }
+    }
+
+    /// Keep this pinch from the client, to its end; one call is enough. On
+    /// `Begin` the client sees nothing of the pinch; later, it is told the
+    /// pinch was cancelled.
+    pub fn consume(&self) {
+        self.consumed.set(true);
+    }
+
+    pub(crate) fn is_consumed(&self) -> bool {
+        self.consumed.get()
+    }
+}
+
+impl std::ops::Deref for GesturePinchEvent {
+    type Target = GesturePinchEventSnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.snapshot
+    }
 }
 
 impl Compositor {
@@ -1637,20 +1674,16 @@ impl EventController {
     }
 
     /// Touchpad pinches (begin, update, end or cancel), answered before the
-    /// compositor moves on. Clients never receive pinches; one that begins
-    /// under an input grab goes to the grab instead.
-    pub fn on_gesture_pinch(
-        &self,
-        listener: impl Fn(&shojiwm_lib::ssd::GesturePinchEventSnapshot) + 'static,
-    ) {
+    /// compositor moves on. The client under the pointer gets them too, unless
+    /// a listener calls [`GesturePinchEvent::consume`]. One that begins under
+    /// an input grab goes to the grab instead.
+    pub fn on_gesture_pinch(&self, listener: impl Fn(&GesturePinchEvent) + 'static) {
         add_filtered(|listeners| listeners.gesture_pinch.push(Rc::new(listener)));
     }
 
-    /// Touchpad pinches (begin, update, end or cancel), after the fact.
-    pub fn on_gesture_pinch_async(
-        &self,
-        listener: impl Fn(&shojiwm_lib::ssd::GesturePinchEventSnapshot) + 'static,
-    ) {
+    /// Touchpad pinches (begin, update, end or cancel), after the fact: too
+    /// late to keep them from the client.
+    pub fn on_gesture_pinch_async(&self, listener: impl Fn(&GesturePinchEventSnapshot) + 'static) {
         add_filtered(|listeners| listeners.gesture_pinch_async.push(Rc::new(listener)));
     }
 }

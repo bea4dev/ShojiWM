@@ -26,11 +26,29 @@ Every component accepts these (from `ComponentProps`):
 | `id` | `string` | Stable node id for targeted invalidation |
 | `onHoverChange` | `(hovered: boolean) => void` | Pointer enter/leave |
 | `onActiveChange` | `(active: boolean) => void` | Press/release |
+| `onMiddleClick` | `() => void` | Middle button pressed — see [Middle click](#middle-click) |
 | `paint` | `PaintShaderHandle` | Replaces the built-in background/border — see [Paint shaders](./paint.md) |
 | `overlay` | `PaintShaderHandle` | Painted above the children — see [Paint shaders](./paint.md) |
 
 All `style` values (and most props) accept either a plain value or a signal, so
 they update reactively.
+
+### Middle click
+
+`onMiddleClick` works on any component, for example to close a tab as in a
+browser:
+
+```tsx
+<Button onClick={() => select(tab)} onMiddleClick={() => close(tab)}>…</Button>
+```
+
+- It runs on the press, on the innermost node with `onMiddleClick` under the
+  pointer, and gives the window focus.
+- It takes the press: neither an `onClick` there runs nor does the window start
+  to move or resize. Without `onMiddleClick`, the middle button acts like the
+  others.
+- On a node around `<ClientWindow/>`, middle clicks on the app itself still go to
+  the app only.
 
 ---
 

@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "tsc -p packages/shoji_wm/tsconfig.json && tsc -p packages/config/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p packages/shoji_wm/tsconfig.json && tsc -p packages/config/tsconfig.json && tsc -p tests/tsconfig.json",
     "test:overlays": "node --import tsx --test tests/output-overlay.test.ts && tsc -p tests/tsconfig.overlays.json",
     "test:output-power": "node --import tsx --test tests/output-power.test.ts",
     "test:headless-output": "node --import tsx --test tests/headless-output.test.ts",
@@ -19,6 +19,7 @@
     "test:session-is-locked": "node --import tsx --test tests/session-is-locked.test.ts",
     "test:cursor-transform": "node --import tsx --test tests/cursor-transform.test.ts",
     "test:key-is-repeat": "node --import tsx --test tests/key-is-repeat.test.ts",
+    "test:gesture-pinch": "node --import tsx --test tests/gesture-pinch.test.ts",
     "test:screencast": "node --import tsx --test tests/screencast.test.ts",
     "test:scene3d-optimize": "node --import tsx --test tests/scene3d-optimize.test.ts",
     "test:solid-style": "node --import tsx --test tests/solid-style.test.ts",

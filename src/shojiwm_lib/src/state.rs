@@ -64,6 +64,7 @@ use smithay::{
         idle_notify::IdleNotifierState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         selection::{
@@ -183,6 +184,8 @@ pub struct RuntimeGesturePinchState {
     pub scale: f64,
     /// Began while an input grab was held: the whole gesture goes to the grab.
     pub grabbed: bool,
+    /// The config consumed it: clients get nothing more of this gesture.
+    pub consumed: bool,
 }
 
 /// Per-surface marker tracking whether we have already reinterpreted the cursor
@@ -281,6 +284,12 @@ pub struct ShojiWM {
     pub display_handle: DisplayHandle,
 
     pub space: Space<Window>,
+    /// Every xdg toplevel's window, from `new_toplevel` to `toplevel_destroyed`. The close path
+    /// finds its window here, not in `space`: a window is dead once its `wl_surface` is, and a
+    /// client may destroy that before the `xdg_toplevel` (or never destroy the latter, and
+    /// exit). A `space.refresh()` between the two has already dropped the dead window from the
+    /// space. The window's taskbar handles, decoration state and runtime entry must still go.
+    pub xdg_toplevel_windows: Vec<Window>,
     pub loop_signal: LoopSignal,
     pub loop_handle: LoopHandle<'static, ShojiWM>,
 
@@ -303,6 +312,7 @@ pub struct ShojiWM {
     pub tearing_control_state: crate::protocols::tearing_control::TearingControlManagerState,
     pub output_power_manager_state: crate::protocols::output_power::OutputPowerManagerState,
     pub gamma_control_manager_state: crate::protocols::gamma_control::GammaControlManagerState,
+    pub toplevel_drag_manager_state: crate::protocols::toplevel_drag::ToplevelDragManagerState,
     /// Gamma ramps a wlr-gamma-control client set, by output name.
     pub gamma_ramps: HashMap<String, Vec<u16>>,
     /// Outputs whose panel is switched off (DPMS), by name; see [`crate::output_power`].
@@ -347,6 +357,9 @@ pub struct ShojiWM {
     /// `stopped` to clients. Keyed by source id.
     pub image_copy_capture_sessions:
         std::collections::HashMap<usize, Vec<smithay::wayland::image_copy_capture::Session>>,
+    /// Live cursor capture sessions. Each is told where the pointer is on its
+    /// source, see `update_cursor_capture_sessions`.
+    pub image_copy_cursor_sessions: Vec<smithay::wayland::image_copy_capture::CursorSessionRef>,
     /// Capture frames the client has requested, waiting to be rendered into
     /// during the next backend frame. Drained per-output / per-toplevel by
     /// the render path.
@@ -582,6 +595,8 @@ pub struct ShojiWM {
     pub pending_source_picks: HashMap<u64, crate::source_pick::PendingSourcePick>,
     /// The drag in progress and the drag views the config shows.
     pub dnd: crate::dnd::DndState,
+    /// The drag in progress carries a window (xdg-toplevel-drag-v1).
+    pub(crate) toplevel_drag: Option<crate::toplevel_drag::ActiveToplevelDrag>,
     pub runtime_gesture_swipe: Option<RuntimeGestureSwipeState>,
     /// The config's input grab (`COMPOSITOR.input.grab`), if one is held.
     pub runtime_input_grab: Option<crate::runtime_input_grab::RuntimeInputGrabState>,
@@ -893,6 +908,7 @@ impl ShojiWM {
             },
         );
         pointer.frame(self);
+        self.update_cursor_capture_sessions();
     }
 
     pub fn warp_cursor_to_initial_output_center(&mut self) {
@@ -1756,6 +1772,8 @@ impl ShojiWM {
         crate::protocols::virtual_pointer::VirtualPointerManagerState::new::<Self>(&dh);
         let gamma_control_manager_state =
             crate::protocols::gamma_control::GammaControlManagerState::new::<Self>(&dh);
+        let toplevel_drag_manager_state =
+            crate::protocols::toplevel_drag::ToplevelDragManagerState::new::<Self>(&dh);
         let color_management_state =
             crate::protocols::color_management::ColorManagementState::new::<Self>(&dh);
         let foreign_toplevel_list_state =
@@ -1798,6 +1816,7 @@ impl ShojiWM {
         crate::protocols::input_method::InputMethodManagerGlobal::create(&dh);
         crate::protocols::virtual_keyboard::VirtualKeyboardManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
+        PointerGesturesState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
 
         // Data device is responsible for clipboard and drag-and-drop
@@ -1915,6 +1934,7 @@ impl ShojiWM {
             display_handle: dh,
 
             space,
+            xdg_toplevel_windows: Vec::new(),
             loop_signal,
             loop_handle,
             socket_name,
@@ -1937,6 +1957,7 @@ impl ShojiWM {
             tearing_control_state,
             output_power_manager_state,
             gamma_control_manager_state,
+            toplevel_drag_manager_state,
             gamma_ramps: HashMap::new(),
             powered_off_outputs: HashMap::new(),
             headless_outputs: Vec::new(),
@@ -1964,6 +1985,7 @@ impl ShojiWM {
             initial_config_enabled: false,
             session_lock_surfaces: HashMap::new(),
             image_copy_capture_sessions: std::collections::HashMap::new(),
+            image_copy_cursor_sessions: Vec::new(),
             image_copy_capture_pending: Vec::new(),
             hyprland_toplevel_export_state,
             single_pixel_buffer_state,
@@ -2092,6 +2114,7 @@ impl ShojiWM {
             runtime_screencast_max_fps: Default::default(),
             pending_source_picks: HashMap::new(),
             dnd: Default::default(),
+            toplevel_drag: None,
             runtime_gesture_swipe: None,
             runtime_input_grab: None,
             pending_input_grab_key_event: None,
@@ -4169,6 +4192,8 @@ impl ShojiWM {
             }
         }
         self.configure_session_lock_surfaces();
+        // An output that moved or changed scale moves the pointer on it.
+        self.update_cursor_capture_sessions();
         // Outputs this configuration disabled go dark (and enabled ones come back).
         crate::backend::tty::sync_output_power(self);
         self.schedule_redraw();
@@ -4827,24 +4852,28 @@ impl ShojiWM {
     }
 
     /// True when the topmost window on `output` is in the committed xdg
-    /// Fullscreen state. Mirrors the renderer's fullscreen fast path so
-    /// hit-testing follows the same stacking: a fullscreen window sits above
-    /// the Top layer (only Overlay stays in front of it). `with_committed_state`
-    /// (client-acked) means this flips on only once the client has actually
-    /// committed its fullscreen buffer, matching what is on screen.
+    /// Fullscreen state. The renderer uses the same predicate, so hit-testing
+    /// follows the drawn stacking: a fullscreen window sits above the Top
+    /// layer (only Overlay stays in front of it). The committed (client-acked)
+    /// state means this flips on only once the client has actually committed
+    /// its fullscreen buffer, matching what is on screen.
     pub(crate) fn output_has_topmost_fullscreen_window(&self, output: &Output) -> bool {
-        self.windows_for_output_top_to_bottom(output)
-            .first()
-            .and_then(|window| window.toplevel())
-            .is_some_and(|toplevel| {
-                toplevel.with_committed_state(|state| {
-                    state.is_some_and(|state| {
-                        state.states.contains(
-                            smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen,
-                        )
-                    })
-                })
-            })
+        self.fullscreen_window_above_top(output).is_some()
+    }
+
+    /// The fullscreen window that stacks above the Top layers of `output`,
+    /// for rendering and hit testing alike
+    /// (`backend::tty::fullscreen_window_above_top`).
+    pub fn fullscreen_window_above_top(&self, output: &Output) -> Option<Window> {
+        let output_geo = self.space.output_geometry(output)?;
+        crate::backend::tty::fullscreen_window_above_top(
+            &self.space,
+            &self.window_decorations,
+            self.windows_for_output_top_to_bottom(output),
+            output.name().as_str(),
+            output_geo,
+        )
+        .cloned()
     }
 
     pub fn surface_under(
@@ -4861,10 +4890,10 @@ impl ShojiWM {
 
         // When a fullscreen window owns the output, the Top layer drops behind
         // it (Hyprland-style stacking): only Overlay is hit-tested before the
-        // window, and Top falls to the lower set — where the fullscreen window,
-        // covering the whole output, intercepts every hit first. This makes the
-        // Top layer effectively non-interactive while fullscreen, matching what
-        // is rendered.
+        // windows, and Top falls to the lower set. A window that covers the
+        // whole output then takes every hit; one that does not (it animates,
+        // or the config keeps it in its tile) leaves Top the part it does not
+        // cover. The renderers draw the layers in the same order.
         let fullscreen_active = self.output_has_topmost_fullscreen_window(output);
         let (upper_layers, lower_layers): (&[WlrLayer], &[WlrLayer]) = if fullscreen_active {
             (
@@ -4971,7 +5000,7 @@ impl ShojiWM {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        for window in self.windows_top_to_bottom() {
+        for window in self.hit_test_windows_top_to_bottom() {
             let Some(location) = self.space.element_location(window) else {
                 continue;
             };
@@ -5060,7 +5089,7 @@ impl ShojiWM {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        for window in self.windows_top_to_bottom() {
+        for window in self.hit_test_windows_top_to_bottom() {
             let Some(location) = self.space.element_location(window) else {
                 continue;
             };
@@ -5185,7 +5214,8 @@ impl ShojiWM {
         logical_pos: LogicalPoint,
     ) -> Option<(&Window, &WindowDecorationState)> {
         let pos = Point::<f64, Logical>::from((f64::from(logical_pos.x), f64::from(logical_pos.y)));
-        self.windows_top_to_bottom().into_iter().find_map(|window| {
+        let windows = self.hit_test_windows_top_to_bottom();
+        windows.into_iter().find_map(|window| {
             let decoration = self.window_decorations.get(window)?;
             if !self.decoration_allows_input_at(decoration, pos) {
                 return None;
@@ -5271,7 +5301,8 @@ impl ShojiWM {
 
     pub fn raw_window_under(&self, logical_pos: LogicalPoint) -> Option<(&Window, LogicalRect)> {
         let pos = Point::<f64, Logical>::from((f64::from(logical_pos.x), f64::from(logical_pos.y)));
-        self.windows_top_to_bottom().into_iter().find_map(|window| {
+        let windows = self.hit_test_windows_top_to_bottom();
+        windows.into_iter().find_map(|window| {
             if let Some(decoration) = self.window_decorations.get(window)
                 && !self.decoration_allows_input_at(decoration, pos)
             {
@@ -5310,6 +5341,16 @@ impl ShojiWM {
 
     pub fn windows_top_to_bottom(&self) -> Vec<&Window> {
         self.sorted_windows_top_to_bottom(self.space.elements())
+    }
+
+    /// The windows the pointer can land on, top first: all but the one a
+    /// toplevel drag carries, which must not become its own drop target.
+    pub fn hit_test_windows_top_to_bottom(&self) -> Vec<&Window> {
+        let mut windows = self.windows_top_to_bottom();
+        if let Some(dragged) = self.dragged_toplevel_surface() {
+            windows.retain(|window| !Self::is_window_root_surface(window, &dragged));
+        }
+        windows
     }
 
     pub fn windows_for_output_top_to_bottom<'a>(&'a self, output: &'a Output) -> Vec<&'a Window> {
