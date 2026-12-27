@@ -186,7 +186,7 @@ impl CompositionScene for GpuScene {
     fn layer_popups(
         &mut self,
         _: &SceneContext,
-        _: bool,
+        _: &[LayerKind],
     ) -> Result<Vec<Self::Element>, Box<dyn std::error::Error>> {
         Ok(vec![])
     }

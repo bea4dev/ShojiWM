@@ -46,11 +46,11 @@ closing windows and decoration popups. That stack is the one the fullscreen fast
 and direct scanout apply to, and only at the root of the composition. With `windows`,
 windows outside the composition's area are skipped.
 
-When the topmost window of that stack is fullscreen, `"top"` layers listed after
-the node are not drawn: a bar stays behind the window, as it does for the pointer.
-Only `"overlay"` stays in front. An X11 window (through xwayland-satellite) whose
-rectangle covers the whole output counts as fullscreen too, as in KWin and Mutter:
-that is how many games make "borderless fullscreen".
+While the topmost window of that stack is fullscreen, the layers listed after the
+node are drawn right behind the stack instead, along with their popups, and only
+`"overlay"` stays in front. A bar is then hidden where the window covers it and shows
+where it does not, for example while a fullscreen window slides out, and it takes the
+pointer in the same places.
 
 ### `<LayerPopups>`
 

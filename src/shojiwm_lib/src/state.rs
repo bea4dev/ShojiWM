@@ -2491,9 +2491,8 @@ impl ShojiWM {
 
     /// Insert the compositor's end of the embedded satellite's connection as a
     /// client. Peer credentials would name ShojiWM itself here, so the client
-    /// is marked as the Xwayland bridge directly. Public so tests can stand in
-    /// for the bridge.
-    pub fn insert_embedded_satellite_client(&mut self, stream: UnixStream) {
+    /// is marked as the Xwayland bridge directly.
+    fn insert_embedded_satellite_client(&mut self, stream: UnixStream) {
         self.update_xwayland_refresh_override_from_pointer_or_first("xwayland-bridge-connect");
         let identity = WaylandClientIdentity::embedded_satellite(&stream);
         if let Err(error) = self.display_handle.insert_client(
@@ -4870,7 +4869,7 @@ impl ShojiWM {
         crate::backend::tty::fullscreen_window_above_top(
             &self.space,
             &self.window_decorations,
-            self.windows_top_to_bottom(),
+            self.windows_for_output_top_to_bottom(output),
             output.name().as_str(),
             output_geo,
         )
@@ -4891,10 +4890,10 @@ impl ShojiWM {
 
         // When a fullscreen window owns the output, the Top layer drops behind
         // it (Hyprland-style stacking): only Overlay is hit-tested before the
-        // window, and Top falls to the lower set — where the fullscreen window,
-        // covering the whole output, intercepts every hit first. This makes the
-        // Top layer effectively non-interactive while fullscreen, matching what
-        // is rendered.
+        // windows, and Top falls to the lower set. A window that covers the
+        // whole output then takes every hit; one that does not (it animates,
+        // or the config keeps it in its tile) leaves Top the part it does not
+        // cover. The renderers draw the layers in the same order.
         let fullscreen_active = self.output_has_topmost_fullscreen_window(output);
         let (upper_layers, lower_layers): (&[WlrLayer], &[WlrLayer]) = if fullscreen_active {
             (

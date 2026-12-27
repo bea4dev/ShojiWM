@@ -694,7 +694,8 @@ fn layer_popup_scene_elements(
     output: &Output,
     output_geo: Rectangle<i32, Logical>,
     scale: smithay::utils::Scale<f64>,
-    overlay_only: bool,
+    // Front to back, like the elements.
+    kinds: &[crate::backend::composition::LayerKind],
     configured_popup_effects: &std::collections::HashMap<String, crate::ssd::WindowEffectConfig>,
     surface_policies: &std::collections::HashMap<String, crate::ssd::SurfacePolicy>,
     popup_effect_cache: &mut std::collections::HashMap<
@@ -707,7 +708,8 @@ fn layer_popup_scene_elements(
     >,
     configured_background_effect: Option<&crate::ssd::BackgroundEffectConfig>,
 ) -> Vec<WinitRenderElements> {
-    crate::backend::window::layer_surfaces_for_popup_pass(output, overlay_only)
+    let kinds: Vec<_> = kinds.iter().map(|kind| kind.wlr()).collect();
+    crate::backend::window::layer_surfaces_on(output, &kinds)
         .into_iter()
         .flat_map(|layer_surface| {
             composed_popup_scene_elements(
@@ -5231,7 +5233,7 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
     fn layer_popups(
         &mut self,
         ctx: &crate::backend::composition::SceneContext,
-        overlay_only: bool,
+        kinds: &[crate::backend::composition::LayerKind],
     ) -> Result<Vec<WinitRenderElements>, Box<dyn std::error::Error>> {
         let configured_popup_effects = self.state.configured_popup_effects.clone();
         let configured_popup_surface_policies =
@@ -5242,7 +5244,7 @@ impl crate::backend::composition::CompositionScene for WinitScene<'_> {
             self.output,
             ctx.output_geo,
             ctx.scale,
-            overlay_only,
+            kinds,
             &configured_popup_effects,
             &configured_popup_surface_policies,
             &mut self.state.popup_effect_cache,

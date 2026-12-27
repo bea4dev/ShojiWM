@@ -856,38 +856,18 @@ pub(crate) fn is_committed_fullscreen(window: &smithay::desktop::Window) -> bool
     })
 }
 
-/// An X11 window (from the Xwayland bridge) whose geometry covers the whole
-/// output. X11 games and players often go "borderless fullscreen" this way,
-/// without `_NET_WM_STATE_FULLSCREEN`; KWin and Mutter treat such a window
-/// as fullscreen too. Wayland clients have `set_fullscreen` and are not
-/// guessed about.
-fn is_legacy_fullscreen(
-    space: &smithay::desktop::Space<smithay::desktop::Window>,
-    window: &smithay::desktop::Window,
-    output_geo: smithay::utils::Rectangle<i32, Logical>,
-) -> bool {
-    let from_xwayland = window
-        .toplevel()
-        .and_then(|toplevel| toplevel.wl_surface().client())
-        .and_then(|client| {
-            client
-                .get_data::<crate::state::ClientState>()
-                .map(|data| data.xwayland_refresh_override)
-        })
-        .unwrap_or(false);
-    from_xwayland
-        && space
-            .element_geometry(window)
-            .is_some_and(|geometry| geometry.intersection(output_geo) == Some(output_geo))
-}
-
 /// The fullscreen window that stacks above the Top layers of `output`: the
-/// topmost window there, once it committed the Fullscreen state or when it
-/// is an X11 window that covers the output ([`is_legacy_fullscreen`]).
-/// Rendering and hit testing both follow it, so the bar is never drawn over
-/// a window that takes its clicks. A Fullscreen window does not need to
-/// cover the output or to be still: that is only asked of the fast path
-/// ([`fullscreen_scanout_window`]).
+/// topmost window there, once it committed the Fullscreen state. Rendering
+/// and hit testing both follow it, so the bar is never drawn over a window
+/// that takes its clicks. The window does not need to cover the output or to
+/// be still: that is only asked of the fast path
+/// ([`fullscreen_scanout_window`]), and the bar shows where the window leaves
+/// it uncovered.
+///
+/// A window that covers the output without the state is not guessed to be
+/// fullscreen, X11 ones included: the config lays windows out, so it may just
+/// as well be maximized, and it must hear of a fullscreen window through a
+/// request to give it the stacking, the bare frame and the fast path.
 pub(crate) fn fullscreen_window_above_top<'a>(
     space: &smithay::desktop::Space<smithay::desktop::Window>,
     window_decorations: &std::collections::HashMap<
@@ -905,9 +885,7 @@ pub(crate) fn fullscreen_window_above_top<'a>(
         output_name,
         output_geo,
     )
-    .filter(|window| {
-        is_committed_fullscreen(window) || is_legacy_fullscreen(space, window, output_geo)
-    })
+    .filter(|window| is_committed_fullscreen(window))
 }
 
 /// Detects the window that should take the fullscreen fast path on this
@@ -9771,7 +9749,8 @@ fn layer_popup_scene_elements(
     output: &Output,
     output_geo: smithay::utils::Rectangle<i32, Logical>,
     scale: smithay::utils::Scale<f64>,
-    overlay_only: bool,
+    // Front to back, like the elements.
+    kinds: &[crate::backend::composition::LayerKind],
     configured_popup_effects: &std::collections::HashMap<String, crate::ssd::WindowEffectConfig>,
     surface_policies: &std::collections::HashMap<String, crate::ssd::SurfacePolicy>,
     popup_effect_cache: &mut std::collections::HashMap<
@@ -9784,7 +9763,8 @@ fn layer_popup_scene_elements(
     >,
     configured_background_effect: Option<&crate::ssd::BackgroundEffectConfig>,
 ) -> Vec<TtyRenderElements> {
-    crate::backend::window::layer_surfaces_for_popup_pass(output, overlay_only)
+    let kinds: Vec<_> = kinds.iter().map(|kind| kind.wlr()).collect();
+    crate::backend::window::layer_surfaces_on(output, &kinds)
         .into_iter()
         .flat_map(|layer_surface| {
             composed_popup_scene_elements(
@@ -15402,7 +15382,7 @@ struct TtyScene<'a> {
     /// through the normal path.
     fullscreen_stack_window: Option<&'a smithay::desktop::Window>,
     /// The topmost window is fullscreen (`fullscreen_window_above_top`), even
-    /// when it does not own the stack: Top layers stay behind it.
+    /// when it does not own the stack: Top layers go behind it.
     fullscreen_above_top: bool,
     extra_damage: &'a mut crate::backend::damage::PendingDamage,
     newly_ready_initial_focus_window_ids: &'a mut Vec<String>,
@@ -15524,7 +15504,7 @@ impl crate::backend::composition::CompositionScene for TtyScene<'_> {
     fn layer_popups(
         &mut self,
         ctx: &crate::backend::composition::SceneContext,
-        overlay_only: bool,
+        kinds: &[crate::backend::composition::LayerKind],
     ) -> Result<Vec<TtyRenderElements>, Box<dyn std::error::Error>> {
         timescope::scope!("tty layer popup scene");
         Ok(layer_popup_scene_elements(
@@ -15532,7 +15512,7 @@ impl crate::backend::composition::CompositionScene for TtyScene<'_> {
             self.output,
             ctx.output_geo,
             ctx.scale,
-            overlay_only,
+            kinds,
             self.state.configured_popup_effects,
             self.state.configured_popup_surface_policies,
             self.state.popup_effect_cache,
