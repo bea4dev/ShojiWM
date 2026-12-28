@@ -14012,8 +14012,10 @@ pub struct PendingConnectorRetry {
 
 /// Bounded, for the same reason `reset_surface_after_commit_failure` is bounded:
 /// a configuration the kernel *always* rejects must not be retried forever.
-/// Eight attempts at half-second spacing covers the post-resume window where
-/// the display engine is still settling, then gives up loudly.
+/// Eight attempts cover the post-resume window where the display engine is
+/// still settling, then give up loudly. They are at least half a second apart;
+/// the maintenance tick that drives them runs about once a second when the
+/// session is idle, so the window is then closer to eight seconds.
 const CONNECTOR_RETRY_MAX_ATTEMPTS: u32 = 8;
 const CONNECTOR_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -14650,7 +14652,8 @@ fn reset_surface_after_commit_failure(
         // transient -- the first post-resume commit runs before DRM master
         // is fully back and fails with EACCES, which smithay reports as a
         // test failure -- so hand the connector to the retry queue, which
-        // re-attempts from the maintenance tick until master is available.
+        // re-attempts from the maintenance tick, a bounded number of times
+        // (`CONNECTOR_RETRY_MAX_ATTEMPTS`).
         warn!(
             ?node,
             ?crtc,
