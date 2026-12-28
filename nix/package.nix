@@ -8,7 +8,6 @@
   llvmPackages,
   libclang ? llvmPackages.libclang,
   pkg-config,
-  bash,
   wayland,
   wayland-protocols,
   libxkbcommon,
@@ -36,7 +35,7 @@
 }:
 
 let
-  version = "0.1.0";
+  version = "1.0.0-rc.1";
 
   src = lib.cleanSourceWith {
     src = ../.;
@@ -205,99 +204,26 @@ rustPlatform.buildRustPackage {
       --suffix LIBGL_DRIVERS_PATH : "${driDriversPath}" \
       --suffix __EGL_VENDOR_LIBRARY_DIRS : "${eglVendorLibraryDirs}"
 
-    install -Dm644 /dev/stdin "$out/share/wayland-sessions/shojiwm.desktop" <<EOF
-[Desktop Entry]
-Name=ShojiWM
-Comment=Start the ShojiWM Wayland compositor
-Exec=$out/bin/shoji_wm --tty
-Type=Application
-DesktopNames=ShojiWM
-EOF
+    install -Dm755 dist/shojiwm-session -t "$out/bin"
+    install -Dm644 dist/shojiwm.desktop -t "$out/share/wayland-sessions"
+    install -Dm644 dist/shojiwm.portal -t "$out/share/xdg-desktop-portal/portals"
+    install -Dm644 dist/shojiwm-portals.conf -t "$out/share/xdg-desktop-portal"
+    install -Dm644 dist/org.freedesktop.impl.portal.desktop.shojiwm.service \
+      -t "$out/share/dbus-1/services"
+    install -Dm644 dist/xdg-desktop-portal-shojiwm.service -t "$out/share/systemd/user"
+    substituteInPlace \
+      "$out/bin/shojiwm-session" \
+      "$out/share/wayland-sessions/shojiwm.desktop" \
+      "$out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.shojiwm.service" \
+      "$out/share/systemd/user/xdg-desktop-portal-shojiwm.service" \
+      --replace-fail /usr/bin "$out/bin"
 
-    install -Dm644 /dev/stdin "$out/share/xdg-desktop-portal/portals/shojiwm.portal" <<EOF
-[portal]
-DBusName=org.freedesktop.impl.portal.desktop.shojiwm
-Interfaces=org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.Screenshot;
-UseIn=ShojiWM
-EOF
-
-    install -Dm644 /dev/stdin "$out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.shojiwm.service" <<EOF
-[D-BUS Service]
-Name=org.freedesktop.impl.portal.desktop.shojiwm
-Exec=$out/bin/xdg-desktop-portal-shojiwm
-SystemdService=xdg-desktop-portal-shojiwm.service
-EOF
-
-    install -Dm644 /dev/stdin "$out/share/systemd/user/xdg-desktop-portal-shojiwm.service" <<EOF
-[Unit]
-Description=Portal service (ShojiWM implementation)
-PartOf=graphical-session.target
-After=graphical-session.target
-
-[Service]
-Type=dbus
-BusName=org.freedesktop.impl.portal.desktop.shojiwm
-ExecStart=$out/bin/xdg-desktop-portal-shojiwm
-Restart=always
-RestartSec=500ms
-TimeoutStopSec=10
-EOF
-
+    # shoji_wm copies this to ~/.config/shojiwm on the first start.
     mkdir -p "$out/share/shojiwm/default-config"
     cp -R packages/config/. "$out/share/shojiwm/default-config/"
 
-    install -Dm755 /dev/stdin "$out/bin/shojiwm-init-config" <<EOF
-#!${bash}/bin/bash
-set -euo pipefail
-
-config_home="\''${XDG_CONFIG_HOME:-\''${HOME:?HOME is not set}/.config}"
-user_config_dir="\$config_home/shojiwm"
-created_config=0
-
-if [ ! -e "\$user_config_dir/src/index.tsx" ]; then
-  mkdir -p "\$user_config_dir"
-  cp -R "$out/share/shojiwm/default-config/." "\$user_config_dir/"
-  chmod -R u+w "\$user_config_dir"
-  created_config=1
-  echo "created ShojiWM config at \$user_config_dir"
-else
-  echo "keeping existing ShojiWM config at \$user_config_dir"
-fi
-
-mkdir -p "\$user_config_dir/node_modules"
-if [ -e "\$user_config_dir/node_modules/shoji_wm" ] || [ -L "\$user_config_dir/node_modules/shoji_wm" ]; then
-  rm -rf "\$user_config_dir/node_modules/shoji_wm"
-fi
-ln -s "$out/lib/shojiwm/packages/shoji_wm" "\$user_config_dir/node_modules/shoji_wm"
-
-cat > "\$user_config_dir/package.json" <<'PACKAGE_JSON'
-{
-  "name": "shojiwm-user-config",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "shoji_wm": "file:./node_modules/shoji_wm"
-  }
-}
-PACKAGE_JSON
-
-cat > "\$user_config_dir/tsconfig.json" <<'TSCONFIG_JSON'
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "jsx": "react-jsx",
-    "jsxImportSource": "shoji_wm",
-    "strict": true,
-    "verbatimModuleSyntax": true,
-    "noEmit": true
-  }
-}
-TSCONFIG_JSON
-
-echo "ShojiWM config is ready."
-EOF
+    # The same without starting it.
+    makeWrapper "$out/bin/shoji_wm" "$out/bin/shojiwm-init-config" --add-flags --init-config
 
     runHook postInstall
   '';

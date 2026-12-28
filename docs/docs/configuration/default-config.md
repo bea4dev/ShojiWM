@@ -285,9 +285,9 @@ On launch the default config:
 
 - Sets environment variables for Wayland and the fcitx5 input method
   (`QT_QPA_PLATFORM`, `QT_IM_MODULE`, etc.).
-- Starts **fcitx5** (input method), **shoji-bar-4** (the shell, from
-  `~/.config/shoji-bar-4/target/release/shoji-bar-4`), and **cliphist**
-  clipboard-history watchers.
+- Starts **fcitx5** (input method), **shoji-bar-4** (the shell; your own build in
+  `~/.config/shoji-bar-4/target/release/` if there is one, otherwise from `PATH`),
+  and **cliphist** clipboard-history watchers.
 
 These expect the corresponding programs to be installed. Remove or adjust the
 `process` / `env` calls in your config if you use different tools — see

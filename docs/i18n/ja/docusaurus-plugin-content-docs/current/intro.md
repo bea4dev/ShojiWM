@@ -99,5 +99,6 @@ const LAYER_BLUR_MASK = compileLayerEffect({
 ## 次に読むべきページ
 
 - [はじめかた](./getting-started/installation.md) — ShojiWM をインストールして起動します。
+- [バージョンと互換性](./getting-started/stability.md) — 更新しても互換性が保たれる範囲を説明します。
 - [アーキテクチャ](./architecture/wayland.md) — ShojiWM や Wayland の仕組みを学びます。
 - [設定](./configuration/overview.md) — 設定レイヤーの仕組みを学びます。

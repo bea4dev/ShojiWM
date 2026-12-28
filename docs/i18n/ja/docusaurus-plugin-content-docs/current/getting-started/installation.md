@@ -142,7 +142,7 @@ ShojiWM から起動したプログラムには引き継がれません。ただ
 | ------------- | --------------------------------------------------- |
 | `--no-build`  | `cargo` のビルドをスキップし、既存のバイナリを使う  |
 | `--no-portal` | xdg-desktop-portal バックエンドをインストールしない |
-| `--no-config` | ユーザー設定の作成・更新を行わない                  |
+| `--no-config` | ユーザー設定の作成を初回起動に任せる                |
 
 `./dist/install.sh --help` でこの一覧を表示できます。
 
@@ -166,7 +166,7 @@ ShojiWM から起動したプログラムには引き継がれません。ただ
 
 ## NixOS / flakes
 
-ShojiWM は実験的な Nix flake も提供しています。構成はソースインストーラーと同じ考え方で、
+ShojiWM は Nix flake も提供しています。構成はソースインストーラーと同じ考え方で、
 次のように分離します。
 
 - コンポジター、portal バックエンド、組み込み Deno/V8 エンジン、TypeScript
@@ -177,10 +177,6 @@ ShojiWM は実験的な Nix flake も提供しています。構成はソース�
 インストール済みコンポジターの実行時依存に Node.js は含まれません。Nix は ShojiWM の
 ビルド時に、バージョンを固定した `rusty_v8` archive を固定出力依存として取得し、
 コンポジター本体へリンクします。
-
-:::warning[実験的機能]
-NixOS 対応は追加直後です。常用環境で使う前に、リポジトリの最新状態を確認してください。
-:::
 
 ### NixOS module (install)
 
@@ -201,10 +197,6 @@ ShojiWM を flake input に追加します。
         {
           programs.shojiwm = {
             enable = true;
-            initConfig = {
-              enable = true;
-              users = [ "your-user" ];
-            };
           };
         }
       ];
@@ -235,32 +227,34 @@ module は次をインストールします。
 }
 ```
 
-`programs.shojiwm.initConfig.enable = true` を設定すると、module は system
-activation 時に指定ユーザーの ShojiWM TypeScript 設定ディレクトリを初期化します。
-デフォルト config 一式は `src/index.tsx` がまだ存在しない場合にだけコピーされます。
-既存の `src/index.tsx` や `src/window-manager.ts` などのユーザー設定ファイルは保持されます。
-一方で、次の生成済みサポートファイルは rebuild のたびに同期されます。
+### ユーザー設定
 
-- 現在の Nix store 内の TypeScript package を指す `node_modules/shoji_wm`
-- `package.json`
-- `tsconfig.json`
+設定がない状態で初めて起動すると、ShojiWM がデフォルト設定を `~/.config/shojiwm` に
+コピーします。起動前に用意したい場合は `shoji_wm --init-config` を実行するか
+（flake からは `nix run github:bea4dev/ShojiWM#init-config`）、NixOS module に
+system activation 時に作らせます。
 
-これらは、エディターの診断や単独での TypeScript 型チェックをインストール済みの
-ShojiWM と同期させるために使われます。Node.js の実行時依存ではありません。
-コンポジター本体は、埋め込み RustyScript/Deno ランタイムで config の解決と変換を
-行います。
-
-NixOS module に config directory を管理させたくない場合は `initConfig` を省略し、
-編集可能な TypeScript 設定を手動で初期化します。
-
-```bash
-nix run github:bea4dev/ShojiWM#init-config
+```nix
+{
+  programs.shojiwm.initConfig = {
+    enable = true;
+    users = [ "your-user" ];
+  };
+}
 ```
 
-これにより、存在しない場合は `~/.config/shojiwm` が作成され、
-`~/.config/shojiwm/node_modules/shoji_wm` が Nix store 内の package へリンクされます。
-設定ファイル自体は書き換え可能なままなので、`Super` + `Shift` + `R` による
-ホットリロードも使えます（[概要 → ホットリロード](../configuration/overview.md#ホットリロード) 参照）。
+既存の設定が上書きされたり、ファイルを足されたりすることはありません。設定は書き換え
+可能なままで、`Super` + `Shift` + `R` によるホットリロードも使えます
+（[概要 → ホットリロード](../configuration/overview.md#ホットリロード) 参照）。
+
+設定と同じ場所に、エディターと `tsc` のためのものを 3 つ置きます。
+
+- インストール済みの版の TypeScript package を指すリンク `node_modules/shoji_wm`。
+  ShojiWM の起動時に更新されます。チェックアウトなどを指す自作のリンクはそのままです。
+- `package.json` と `tsconfig.json`。ない場合にだけ作られます。
+
+これらは Node.js の実行時依存ではありません。コンポジター本体は、埋め込み
+RustyScript/Deno ランタイムで config の解決と変換を行います。
 
 ### 開発シェル
 
@@ -330,4 +324,5 @@ ShojiWM はコンポジター単体であり、バーやランチャーなどの
 - **shoji-bar-4** —— [github.com/bea4dev/shoji-bar-4](https://github.com/bea4dev/shoji-bar-4)。デフォルト設定のウィンドウの枠と揃った、Material 3 Expressive のシェルです
 
 インストールと有効化の手順は、そのリポジトリの `README.md` を参照してください。
-（ShojiWM のデフォルト設定は、`~/.config/shoji-bar-4/target/release/shoji-bar-4` が存在すれば自動的に起動します。）
+（ShojiWM のデフォルト設定が自動的に起動します。`~/.config/shoji-bar-4/target/release/` に
+自分でビルドしたものがあればそれを、なければ `PATH` にある `shoji-bar-4` を使います。）

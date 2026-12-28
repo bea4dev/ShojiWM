@@ -1,7 +1,7 @@
 # !tyml @cargo/Cargo
 [package]
 name = "shoji_wm"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 edition = "2024"
 
 # The default ShojiWM: the compositor library plus the embedded TypeScript

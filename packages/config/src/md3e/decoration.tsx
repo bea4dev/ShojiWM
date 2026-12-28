@@ -59,8 +59,11 @@ export const FRAME = {
   titleBar: 36,
   /** The corners of a window, Material 3's large-increased shape. */
   radius: 16,
-  /** A client's own decorations are cut at a smaller radius. */
-  clientRadius: 14,
+  /**
+   * The same for a client with its own frame. The inside of the border is no
+   * tighter than libadwaita's corners (15), or a gap shows between the two.
+   */
+  clientRadius: 17,
   /** The buttons' places, and the room after the last one. */
   buttonWidth: 36,
   buttonsRight: 6,
@@ -185,16 +188,31 @@ function titleBarHeight(window: WaylandWindow): number {
   return usesClientDecoration(window.decoration.peek()) ? 0 : FRAME.titleBar;
 }
 
-/** The frame rect around a window's client, for the window manager. */
-export function naturalRootRect(window: WaylandWindow): ManagedWindowRect {
+/**
+ * The frame rect around a window's client, for the window manager, on the
+ * output `outputName` (default: the window's own).
+ *
+ * The compositor draws the frame in whole physical pixels and gives the client
+ * a whole logical size, so the frame is counted the same way. A size off by a
+ * pixel is one the client is resized to and may remember, and it would open
+ * another pixel off the next time.
+ */
+export function naturalRootRect(window: WaylandWindow, outputName?: string): ManagedWindowRect {
   const client = window.position;
-  const top = titleBarHeight(window);
-  const b = BORDER.width;
+  const output = COMPOSITOR.output.current[outputName ?? window.output.peek() ?? ""];
+  const scale = output?.scale ?? 1;
+  const drawn = (length: number) => Math.round(length * scale) / scale;
+  const b = drawn(BORDER.width);
+  const top = b + drawn(titleBarHeight(window));
+  // Where the client's edges round to: halves go up, so a far edge's inset
+  // rounds down.
+  const near = (inset: number) => Math.round(inset);
+  const far = (inset: number) => Math.ceil(inset - 0.5);
   return {
     x: client.x - b,
-    y: client.y - top - b,
-    width: client.width + 2 * b,
-    height: client.height + top + 2 * b,
+    y: client.y - top,
+    width: client.width + near(b) + far(b),
+    height: client.height + near(top) + far(b),
   };
 }
 

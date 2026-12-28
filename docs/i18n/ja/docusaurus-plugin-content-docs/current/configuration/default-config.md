@@ -272,9 +272,9 @@ Flip 3D と共通です（`window-switcher.tsx`）。グリッドの余白と間
 
 - Wayland と fcitx5 入力メソッドのための環境変数を設定します
   （`QT_QPA_PLATFORM`・`QT_IM_MODULE` など）。
-- **fcitx5**（入力メソッド）、**shoji-bar-4**（シェル、
-  `~/.config/shoji-bar-4/target/release/shoji-bar-4`）、**cliphist** クリップボード履歴
-  ウォッチャーを起動します。
+- **fcitx5**（入力メソッド）、**shoji-bar-4**（シェル。
+  `~/.config/shoji-bar-4/target/release/` に自分のビルドがあればそれ、なければ `PATH` から）、
+  **cliphist** クリップボード履歴ウォッチャーを起動します。
 
 これらは対応するプログラムがインストールされていることを前提とします。別のツールを使う
 場合は、設定内の `process` / `env` の呼び出しを削除または調整してください――

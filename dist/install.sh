@@ -116,47 +116,9 @@ sudo mkdir -p /usr/share/shojiwm/default-config
 sudo cp -a "$REPO_ROOT/packages/config/." /usr/share/shojiwm/default-config/
 
 if [[ $INSTALL_CONFIG -eq 1 ]]; then
-    USER_CONFIG_DIR="$XDG_CONFIG_HOME/shojiwm"
-    CREATED_CONFIG=0
-    if [[ ! -e "$USER_CONFIG_DIR/src/index.tsx" ]]; then
-        echo ">> creating user config at $USER_CONFIG_DIR"
-        mkdir -p "$USER_CONFIG_DIR"
-        cp -a "$REPO_ROOT/packages/config/." "$USER_CONFIG_DIR/"
-        CREATED_CONFIG=1
-    else
-        echo ">> keeping existing user config at $USER_CONFIG_DIR"
-    fi
-
-    mkdir -p "$USER_CONFIG_DIR/node_modules"
-    ln -sfn /usr/lib/shojiwm/packages/shoji_wm "$USER_CONFIG_DIR/node_modules/shoji_wm"
-    if [[ $CREATED_CONFIG -eq 1 || ! -e "$USER_CONFIG_DIR/package.json" ]]; then
-        cat > "$USER_CONFIG_DIR/package.json" <<'EOF'
-{
-  "name": "shojiwm-user-config",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "shoji_wm": "file:/usr/lib/shojiwm/packages/shoji_wm"
-  }
-}
-EOF
-    fi
-    if [[ $CREATED_CONFIG -eq 1 || ! -e "$USER_CONFIG_DIR/tsconfig.json" ]]; then
-        cat > "$USER_CONFIG_DIR/tsconfig.json" <<'EOF'
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "jsx": "react-jsx",
-    "jsxImportSource": "shoji_wm",
-    "strict": true,
-    "verbatimModuleSyntax": true,
-    "noEmit": true
-  }
-}
-EOF
-    fi
+    # Creates it only where there is none.
+    echo ">> preparing the user config"
+    /usr/bin/shoji_wm --init-config
 fi
 
 if [[ $INSTALL_PORTAL -eq 1 ]]; then
@@ -170,13 +132,8 @@ if [[ $INSTALL_PORTAL -eq 1 ]]; then
         /usr/lib/systemd/user/xdg-desktop-portal-shojiwm.service
 
     echo ">> writing user portals.conf"
-    mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
-    cat > "$XDG_CONFIG_HOME/xdg-desktop-portal/shojiwm-portals.conf" <<'EOF'
-[preferred]
-default=gtk
-org.freedesktop.impl.portal.ScreenCast=shojiwm
-org.freedesktop.impl.portal.Screenshot=shojiwm
-EOF
+    install -Dm644 "$REPO_ROOT/dist/shojiwm-portals.conf" \
+        "$XDG_CONFIG_HOME/xdg-desktop-portal/shojiwm-portals.conf"
 
     echo ">> reloading systemd user services"
     #sleep is needed to prevent dbus errors

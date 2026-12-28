@@ -51,10 +51,10 @@ use crate::{
     island_glass::island_glass,
     window_grid::create_window_grid,
     window_manager::{
-        TITLEBAR_HEIGHT, WINDOW_BORDER_PX, WINDOW_STATE_FULLSCREEN,
+        TITLEBAR_HEIGHT, WINDOW_BORDER_PX, WINDOW_STATE_FULLSCREEN, WINDOW_STATE_MAXIMIZED,
         WINDOW_STATE_MINIMIZE_VISUAL_IDLE, WINDOW_STATE_MINIMIZED, WINDOW_STATE_RECT,
-        WINDOW_STATE_TILE_DRAGGING, WINDOW_STATE_TILE_REORDERING, WINDOW_STATE_TILED,
-        WINDOW_STATE_VISIBLE_OUTPUTS, WINDOW_STATE_WORKSPACE_OFFSET_Y,
+        WINDOW_STATE_SNAP_ZONE, WINDOW_STATE_TILE_DRAGGING, WINDOW_STATE_TILE_REORDERING,
+        WINDOW_STATE_TILED, WINDOW_STATE_VISIBLE_OUTPUTS, WINDOW_STATE_WORKSPACE_OFFSET_Y,
         WINDOW_STATE_WORKSPACE_OPACITY, WINDOW_STATE_WORKSPACE_TILED,
         WINDOW_STATE_WORKSPACE_VISIBLE, WindowManager, WorkspaceGestureSpeed, output_rect,
     },
@@ -1022,8 +1022,14 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
         });
         let force_rect_size =
             memo(move || window.is_resizable().get() && !window.is_transient().get());
-        // Force no corner rounding by CSD.
-        let tiled = true;
+        // Clients draw square corners and no shadow of their own while tiled. Not for floating
+        // windows: GTK 4 remembers a window's size only untiled.
+        let tiled = {
+            let tile = window.state(&WINDOW_STATE_TILED);
+            let snap_zone = window.state(&WINDOW_STATE_SNAP_ZONE);
+            let maximized = window.state(&WINDOW_STATE_MAXIMIZED);
+            memo(move || tile.get() || snap_zone.get().is_some() || maximized.get() || fullscreen)
+        };
 
         let z_index = {
             let wm = wm.clone();
@@ -1084,12 +1090,12 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
                 }]
             }
         });
-        let frame = || {
+        let frame = |radius: f64| {
             WindowBorder::new()
                 .style(
                     Style::new()
                         .border(WINDOW_BORDER_PX, border_color)
-                        .border_radius(10.0)
+                        .border_radius(radius)
                         .box_shadow(window_shadow)
                         .background(hex("#10131900"))
                         .padding(0.0),
@@ -1097,11 +1103,12 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
                 .resize_hit_area(8, 14)
         };
 
-        // Client-side decorations: just the border.
+        // Client-side decorations: just the border, no tighter inside than libadwaita's corners
+        // (15), or a gap shows between the two.
         if use_client_decoration {
             return managed
                 .z_index(z_index)
-                .child(frame().child(ClientWindow::new()));
+                .child(frame(17.0).child(ClientWindow::new()));
         }
 
         // No backdrop effects while the window switcher shows the windows as
@@ -1110,7 +1117,7 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
         let blur_suspended = switcher.blur_suspended().get();
         managed
             .z_index(z_index)
-            .child(frame().child(Flex::row().child(decorated_contents(
+            .child(frame(10.0).child(Flex::row().child(decorated_contents(
                 window,
                 is_terminal,
                 (!blur_suspended).then_some(&switcher),

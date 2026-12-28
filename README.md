@@ -18,8 +18,8 @@
 
 ## Quick Start
 
-Source installs are documented in the getting started guide. Experimental NixOS
-support is also available:
+Source installs are documented in the getting started guide. To try it from the
+source tree with Nix:
 
 ```bash
 nix develop
@@ -36,6 +36,8 @@ cargo run --release -p shojiwm_rs --example default_config
 
 For NixOS module installation, see the
 [installation docs](https://bea4dev.github.io/ShojiWM/docs/getting-started/installation).
+What stays compatible between versions is in
+[Versions and stability](https://bea4dev.github.io/ShojiWM/docs/getting-started/stability).
 
 ## Features
 

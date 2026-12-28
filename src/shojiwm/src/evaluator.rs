@@ -349,6 +349,9 @@ struct RuntimeEvaluateResponse {
     process_config: Option<RuntimeProcessConfigUpdate>,
     #[serde(rename = "processActions")]
     process_actions: Option<Vec<RuntimeProcessAction>>,
+    /// The request failed only because the runtime has no such window; the runtime is fine.
+    #[serde(rename = "unknownWindow", default)]
+    unknown_window: bool,
     error: Option<String>,
 }
 
@@ -476,6 +479,7 @@ fn runtime_evaluate_response_from_native(
         event_config: None,
         process_config: None,
         process_actions: None,
+        unknown_window: false,
         error: None,
     }
 }
@@ -3035,7 +3039,10 @@ impl DecorationEvaluator for EmbeddedDecorationEvaluator {
             )));
         }
         if !response.ok {
-            *runtime_guard = None;
+            // Starting over would drop the state of every other window too.
+            if !response.unknown_window {
+                *runtime_guard = None;
+            }
             return Err(DecorationEvaluationError::RuntimeProtocol(
                 response
                     .error
@@ -8447,6 +8454,65 @@ COMPOSITOR.window.composition = () => (
                 .expect("evaluate");
             assert_eq!(open_states(&cached).contains(&true), open);
         }
+
+        drop(evaluator);
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    /// Issue #188: a closing window is evaluated without a snapshot, also on the frame that carries
+    /// new display or input state, and a window the runtime does not know costs only that request.
+    #[test]
+    fn cached_evaluation_without_a_snapshot_keeps_the_runtime() {
+        let repository_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repository root should exist");
+        let test_dir = std::env::temp_dir().join(format!(
+            "shojiwm-closing-without-snapshot-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&test_dir).expect("test directory should be created");
+        let config_path = test_dir.join("config.tsx");
+        std::fs::write(
+            &config_path,
+            r#"
+import { Box, ClientWindow, COMPOSITOR } from "shoji_wm";
+COMPOSITOR.window.composition = () => <Box><ClientWindow /></Box>;
+"#,
+        )
+        .expect("test config should be written");
+        let evaluator = EmbeddedDecorationEvaluator::for_paths(
+            repository_root.join("tools/decoration-runtime.ts"),
+            &config_path,
+        )
+        .with_working_dir(&repository_root);
+        let window = make_window(false);
+        evaluator
+            .evaluate_window(&window, 0)
+            .expect("initial composition should evaluate");
+        assert!(
+            evaluator
+                .start_close(&window.id, 10)
+                .expect("the close should start")
+                .invoked
+        );
+
+        // New display or input state travels with the next request.
+        evaluator
+            .runtime_state_generation
+            .fetch_add(1, Ordering::Release);
+        evaluator
+            .evaluate_cached_window(&window.id, None, 16, true)
+            .expect("a closing window should evaluate with new state");
+
+        let error = evaluator
+            .evaluate_cached_window("0xdead", None, 32, false)
+            .err()
+            .expect("an unknown window has nothing to evaluate");
+        assert!(error.to_string().contains("missing cache entry"), "{error}");
+        evaluator
+            .evaluate_cached_window(&window.id, None, 48, true)
+            .expect("the runtime should still know the other window");
 
         drop(evaluator);
         let _ = std::fs::remove_dir_all(&test_dir);

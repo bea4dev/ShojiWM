@@ -138,11 +138,11 @@ ShojiWM then works as before. The log says at startup whether it had the capabil
 
 ### Install options
 
-| Flag          | Effect                                           |
-| ------------- | ------------------------------------------------ |
-| `--no-build`  | Skip the `cargo` build and use existing binaries |
-| `--no-portal` | Don't install the xdg-desktop-portal backend     |
-| `--no-config` | Don't create or update the user config           |
+| Flag          | Effect                                            |
+| ------------- | ------------------------------------------------- |
+| `--no-build`  | Skip the `cargo` build and use existing binaries  |
+| `--no-portal` | Don't install the xdg-desktop-portal backend      |
+| `--no-config` | Leave creating the user config to the first start |
 
 Run `./dist/install.sh --help` to see this list.
 
@@ -168,7 +168,7 @@ started.
 
 ## NixOS / flakes
 
-ShojiWM also provides an experimental Nix flake. The flake is intended to keep
+ShojiWM also provides a Nix flake. The flake is intended to keep
 the same split as the source installer:
 
 - the compositor, portal backend, embedded Deno/V8 engine, and TypeScript
@@ -179,11 +179,6 @@ the same split as the source installer:
 Node.js is not part of the installed compositor runtime. Nix downloads the
 versioned `rusty_v8` archive as a fixed-output dependency while building
 ShojiWM, then links it into the compositor binary.
-
-:::warning[Experimental]
-The NixOS support is new. Expect rough edges and check the latest repository
-state before relying on it for a daily-driver system.
-:::
 
 ### NixOS module (install)
 
@@ -204,10 +199,6 @@ Add ShojiWM as a flake input:
         {
           programs.shojiwm = {
             enable = true;
-            initConfig = {
-              enable = true;
-              users = [ "your-user" ];
-            };
           };
         }
       ];
@@ -238,33 +229,35 @@ configuration, add it to the portal's service:
 }
 ```
 
-With `programs.shojiwm.initConfig.enable = true`, the module also initializes
-the ShojiWM TypeScript config directory for the listed users during system
-activation. It copies the default config only when `src/index.tsx` does not
-exist yet. Existing user config files such as `src/index.tsx` and
-`src/window-manager.ts` are kept. The generated support files are refreshed on
-every rebuild:
+### Your config
 
-- `node_modules/shoji_wm`, linked to the current Nix store TypeScript package
-- `package.json`
-- `tsconfig.json`
+The first time ShojiWM starts without a config, it copies the default one to
+`~/.config/shojiwm`. To have it before that, run `shoji_wm --init-config` (from
+the flake: `nix run github:bea4dev/ShojiWM#init-config`), or let the NixOS module
+create it during system activation:
 
-These files keep editor diagnostics and standalone TypeScript type checking in
-sync with the installed ShojiWM version. They are not Node runtime
-dependencies: the compositor resolves and transpiles the config through its
-embedded RustyScript/Deno runtime.
-
-If you do not want the NixOS module to manage the config directory, omit
-`initConfig` and initialize the editable TypeScript config manually:
-
-```bash
-nix run github:bea4dev/ShojiWM#init-config
+```nix
+{
+  programs.shojiwm.initConfig = {
+    enable = true;
+    users = [ "your-user" ];
+  };
+}
 ```
 
-This creates `~/.config/shojiwm` if it does not already exist, and links
-`~/.config/shojiwm/node_modules/shoji_wm` to the package in the Nix store. Your
-config remains writable and can still be hot-reloaded with `Super` + `Shift` +
-`R` (see [Overview → Hot reload](../configuration/overview.md#hot-reload)).
+An existing config is never overwritten or extended. It stays writable and can be
+hot-reloaded with `Super` + `Shift` + `R` (see
+[Overview → Hot reload](../configuration/overview.md#hot-reload)).
+
+Next to your config ShojiWM keeps three things for editors and `tsc`:
+
+- `node_modules/shoji_wm`, a link to the installed version's TypeScript package.
+  It is updated when ShojiWM starts. A link of your own, for example to a
+  checkout, is left alone.
+- `package.json` and `tsconfig.json`, created only if they are missing
+
+They are not Node runtime dependencies: the compositor resolves and transpiles the
+config through its embedded RustyScript/Deno runtime.
 
 ### Development shell
 
@@ -333,5 +326,6 @@ UI on its own. A standard shell implementation is provided separately:
 - **shoji-bar-4** — [github.com/bea4dev/shoji-bar-4](https://github.com/bea4dev/shoji-bar-4), a Material 3 Expressive shell that goes with the default config's window frames
 
 Follow the setup instructions in that repository's `README.md` to install and
-enable it. (The default ShojiWM config already launches it from
-`~/.config/shoji-bar-4/target/release/shoji-bar-4` if it is present.)
+enable it. (The default ShojiWM config launches it: your own build in
+`~/.config/shoji-bar-4/target/release/` if there is one, otherwise the
+`shoji-bar-4` in `PATH`.)

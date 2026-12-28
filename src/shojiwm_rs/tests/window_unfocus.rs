@@ -62,8 +62,6 @@ fn unfocus_leaves_the_keyboard_with_no_window() {
     session.roundtrip();
     assert_eq!(owner(&session), None);
     assert!(!typing(&session));
-
-    assert!(!COMPOSITOR.session.is_locked());
 }
 
 #[test]
@@ -106,6 +104,8 @@ fn unfocus_behind_the_lock_screen_holds_after_unlock() {
     session.roundtrip();
     assert!(session.state.window_keyboard_focus_owner.is_some());
 
+    // The lock state is the process's, so only the one test that locks can check it.
+    assert!(!COMPOSITOR.session.is_locked());
     let lock = session.lock_session();
     assert!(COMPOSITOR.session.is_locked());
     window.unfocus();

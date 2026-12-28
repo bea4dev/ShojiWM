@@ -106,6 +106,8 @@ pub enum NativeCompositionRequest {
         request_id: u64,
         #[serde(rename = "windowId")]
         window_id: String,
+        /// Absent, not `null`, without one (a closing window): the runtime tells the two apart.
+        #[serde(skip_serializing_if = "Option::is_none")]
         snapshot: Option<WaylandWindowSnapshot>,
         #[serde(rename = "forceFullReevaluation")]
         force_full_reevaluation: bool,

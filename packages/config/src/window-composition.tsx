@@ -13,8 +13,10 @@ import {
 import {
   HybridWindowManager,
   WINDOW_STATE_FULLSCREEN,
+  WINDOW_STATE_MAXIMIZED,
   WINDOW_STATE_MINIMIZE_VISUAL_IDLE,
   WINDOW_STATE_RECT,
+  WINDOW_STATE_SNAP_ZONE,
   WINDOW_STATE_TILE_DRAGGING,
   WINDOW_STATE_TILE_REORDERING,
   WINDOW_STATE_TILED,
@@ -104,8 +106,15 @@ export function createWindowComposition(
       visibleOutputs: window.state[WINDOW_STATE_VISIBLE_OUTPUTS],
       opacity: computed(() => read(workspaceOpacity())),
       forceRectSize: computed(() => window.isResizable() && !window.isTransient()),
-      // Clients draw square corners and no shadow of their own.
-      tiled: true,
+      // Clients draw square corners and no shadow of their own while tiled. Not
+      // for floating windows: GTK 4 remembers a window's size only untiled.
+      tiled: computed(
+        () =>
+          window.state[WINDOW_STATE_TILED]() ||
+          window.state[WINDOW_STATE_SNAP_ZONE]() !== null ||
+          window.state[WINDOW_STATE_MAXIMIZED]() ||
+          window.state[WINDOW_STATE_FULLSCREEN](),
+      ),
       idle: inactive,
       interactive: inactive((value) => !value),
     };
