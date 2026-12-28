@@ -2915,12 +2915,29 @@ impl ShojiWM {
         }
     }
 
+    /// Maps the tablet's surface onto the output the pointer is on, so the pen
+    /// never moves the pointer (and the focus following it) to another output.
     fn tablet_tool_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
         &self,
         event: &E,
     ) -> Option<Point<f64, Logical>> {
-        let bounds = self.output_layout_bounds()?;
-        Some(event.position_transformed(bounds.size) + bounds.loc.to_f64())
+        let outputs = || {
+            self.space
+                .outputs()
+                .filter_map(|output| self.space.output_geometry(output))
+        };
+        // A pointer in a gap of the layout counts as on the nearest output.
+        let pointer = constrain_pointer_location_to_outputs(
+            self.seat.get_pointer()?.current_location(),
+            outputs(),
+        )?;
+        let output = outputs().find(|geometry| geometry.contains(pointer.to_i32_floor()))?;
+        // The tablet's far edges map onto the first pixel past the output, which
+        // may belong to its neighbour.
+        constrain_pointer_location_to_outputs(
+            event.position_transformed(output.size) + output.loc.to_f64(),
+            [output],
+        )
     }
 
     /// Moves the pointer (and therefore the compositor's cursor) to the tablet
