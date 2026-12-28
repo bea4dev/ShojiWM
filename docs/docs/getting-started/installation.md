@@ -36,6 +36,8 @@ ShojiWM needs newer system packages than some LTS distributions ship:
 
 - `libwayland` **1.23** or newer — required at runtime; with an older one
   ShojiWM exits at startup with `NoWaylandLib`
+- `libinput` **1.23** or newer — ShojiWM links against its custom acceleration
+  functions
 - `xwayland` **23.1** or newer — for the built-in xwayland-satellite (older
   versions can use `SHOJI_XWAYLAND_SATELLITE=off` instead)
 - PipeWire **0.3.77** or newer — only to build the xdg-desktop-portal backend

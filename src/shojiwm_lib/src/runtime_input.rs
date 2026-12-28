@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use input::{
-    AccelProfile, ClickMethod, Device as LibinputDevice, DeviceCapability, ScrollMethod,
-    TapButtonMap,
+    AccelConfig, AccelProfile, AccelType, ClickMethod, Device as LibinputDevice, DeviceCapability,
+    ScrollMethod, TapButtonMap,
 };
 use serde::{Deserialize, Serialize};
 use smithay::{
@@ -68,6 +68,8 @@ pub enum RuntimeNumLock {
 pub struct RuntimePointerInputConfig {
     pub pointer_accel: Option<f64>,
     pub accel_profile: Option<RuntimeInputAccelProfile>,
+    /// The curves of `accel_profile: Custom`; ignored with the other profiles.
+    pub custom_accel: Option<RuntimeInputCustomAccel>,
     pub motion_space: Option<RuntimeInputMotionSpace>,
     pub left_handed: Option<bool>,
     pub natural_scroll: Option<bool>,
@@ -79,6 +81,8 @@ pub struct RuntimePointerInputConfig {
 pub struct RuntimeTouchpadInputConfig {
     pub pointer_accel: Option<f64>,
     pub accel_profile: Option<RuntimeInputAccelProfile>,
+    /// The curves of `accel_profile: Custom`; ignored with the other profiles.
+    pub custom_accel: Option<RuntimeInputCustomAccel>,
     pub motion_space: Option<RuntimeInputMotionSpace>,
     pub left_handed: Option<bool>,
     pub natural_scroll: Option<bool>,
@@ -96,6 +100,78 @@ pub struct RuntimeTouchpadInputConfig {
 pub enum RuntimeInputAccelProfile {
     Adaptive,
     Flat,
+    /// libinput's custom profile (libinput 1.23): the curves of
+    /// `custom_accel`, passed to libinput as they are.
+    Custom,
+}
+
+/// The acceleration functions of the custom profile, one per kind of
+/// movement. `fallback` is used for movement that has no function of its own;
+/// a device that does not know a kind (scrolling, on some) ignores it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInputCustomAccel {
+    pub fallback: Option<RuntimeInputAccelCurve>,
+    pub motion: Option<RuntimeInputAccelCurve>,
+    pub scroll: Option<RuntimeInputAccelCurve>,
+}
+
+/// A custom acceleration function: the pointer speed `points[i]` at the device
+/// speed `i * step` (device units per millisecond), with libinput
+/// interpolating between them. 2 to 64 points, each from 0 to 10000; `step`
+/// above 0 and at most 10000.
+///
+/// A `NaN` or infinity sent from a TypeScript config arrives as JSON `null`;
+/// it is read as `NaN` so that the curve is refused, not the whole config.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInputAccelCurve {
+    #[serde(deserialize_with = "number_or_nan")]
+    pub step: f64,
+    #[serde(deserialize_with = "numbers_or_nan")]
+    pub points: Vec<f64>,
+}
+
+fn number_or_nan<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(f64::NAN))
+}
+
+fn numbers_or_nan<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
+    Ok(Vec::<Option<f64>>::deserialize(deserializer)?
+        .into_iter()
+        .map(|point| point.unwrap_or(f64::NAN))
+        .collect())
+}
+
+// libinput's limits (LIBINPUT_ACCEL_NPOINTS_*, *_POINT_*_VALUE, *_STEP_MAX).
+const ACCEL_CURVE_MIN_POINTS: usize = 2;
+const ACCEL_CURVE_MAX_POINTS: usize = 64;
+const ACCEL_CURVE_MAX_VALUE: f64 = 10000.0;
+
+impl RuntimeInputAccelCurve {
+    /// Why libinput would refuse this curve, if it would.
+    pub fn problem(&self) -> Option<String> {
+        if !(self.step.is_finite() && self.step > 0.0 && self.step <= ACCEL_CURVE_MAX_VALUE) {
+            return Some(format!(
+                "step must be above 0 and at most {ACCEL_CURVE_MAX_VALUE}, got {}",
+                self.step
+            ));
+        }
+        if !(ACCEL_CURVE_MIN_POINTS..=ACCEL_CURVE_MAX_POINTS).contains(&self.points.len()) {
+            return Some(format!(
+                "{ACCEL_CURVE_MIN_POINTS} to {ACCEL_CURVE_MAX_POINTS} points are needed, got {}",
+                self.points.len()
+            ));
+        }
+        if let Some((index, point)) = self.points.iter().enumerate().find(|(_, point)| {
+            !(point.is_finite() && (0.0..=ACCEL_CURVE_MAX_VALUE).contains(*point))
+        }) {
+            return Some(format!(
+                "points must be from 0 to {ACCEL_CURVE_MAX_VALUE}, got {point} at {index}"
+            ));
+        }
+        None
+    }
 }
 
 /// Coordinate space a relative pointer delta is interpreted in.
@@ -222,6 +298,11 @@ impl RuntimePointerInputConfig {
     fn merge_from(&mut self, other: &RuntimePointerInputConfig) {
         self.pointer_accel = other.pointer_accel.or(self.pointer_accel);
         self.accel_profile = other.accel_profile.or(self.accel_profile);
+        // A device's curves replace the global ones as a whole.
+        self.custom_accel = other
+            .custom_accel
+            .clone()
+            .or_else(|| self.custom_accel.clone());
         self.motion_space = other.motion_space.or(self.motion_space);
         self.left_handed = other.left_handed.or(self.left_handed);
         self.natural_scroll = other.natural_scroll.or(self.natural_scroll);
@@ -233,6 +314,11 @@ impl RuntimeTouchpadInputConfig {
     fn merge_from(&mut self, other: &RuntimeTouchpadInputConfig) {
         self.pointer_accel = other.pointer_accel.or(self.pointer_accel);
         self.accel_profile = other.accel_profile.or(self.accel_profile);
+        // A device's curves replace the global ones as a whole.
+        self.custom_accel = other
+            .custom_accel
+            .clone()
+            .or_else(|| self.custom_accel.clone());
         self.motion_space = other.motion_space.or(self.motion_space);
         self.left_handed = other.left_handed.or(self.left_handed);
         self.natural_scroll = other.natural_scroll.or(self.natural_scroll);
@@ -249,6 +335,7 @@ impl RuntimeTouchpadInputConfig {
         RuntimePointerInputConfig {
             pointer_accel: self.pointer_accel,
             accel_profile: self.accel_profile,
+            custom_accel: self.custom_accel.clone(),
             // `motion_space` is deliberately not forwarded: this conversion
             // exists to feed `apply_pointer_config`, which pushes settings into
             // libinput, and motion space is a compositor-side concept libinput
@@ -589,10 +676,13 @@ fn apply_pointer_config(device: &mut LibinputDevice, config: &RuntimePointerInpu
         let profile = match profile {
             RuntimeInputAccelProfile::Adaptive => AccelProfile::Adaptive,
             RuntimeInputAccelProfile::Flat => AccelProfile::Flat,
+            RuntimeInputAccelProfile::Custom => AccelProfile::Custom,
         };
-        if device.config_accel_profiles().contains(&profile)
-            && let Err(error) = device.config_accel_set_profile(profile)
-        {
+        if !device.config_accel_profiles().contains(&profile) {
+            // Not a pointer device, or no such profile here.
+        } else if profile == AccelProfile::Custom {
+            apply_custom_accel(device, config.custom_accel.as_ref());
+        } else if let Err(error) = device.config_accel_set_profile(profile) {
             warn!(?error, "failed to apply pointer acceleration profile");
         }
     }
@@ -613,6 +703,53 @@ fn apply_pointer_config(device: &mut LibinputDevice, config: &RuntimePointerInpu
         && let Err(error) = device.config_middle_emulation_set_enabled(enabled)
     {
         warn!(?error, "failed to apply middle emulation setting");
+    }
+}
+
+/// Switches `device` to the custom profile with the valid curves of `custom`;
+/// without one it is left as it is.
+fn apply_custom_accel(device: &mut LibinputDevice, custom: Option<&RuntimeInputCustomAccel>) {
+    let device_name = device.name().into_owned();
+    let curves = custom
+        .map(|custom| {
+            [
+                (AccelType::Fallback, "fallback", custom.fallback.as_ref()),
+                (AccelType::Motion, "motion", custom.motion.as_ref()),
+                (AccelType::Scroll, "scroll", custom.scroll.as_ref()),
+            ]
+        })
+        .into_iter()
+        .flatten()
+        .filter_map(|(kind, label, curve)| Some((kind, label, curve?)));
+    let Some(accel) = AccelConfig::new(AccelProfile::Custom) else {
+        warn!(device = %device_name, "libinput could not make a custom acceleration config");
+        return;
+    };
+    let mut applied = 0;
+    for (kind, label, curve) in curves {
+        if let Some(problem) = curve.problem() {
+            warn!(device = %device_name, curve = label, %problem, "custom acceleration curve skipped");
+            continue;
+        }
+        match accel.set_points(kind, curve.step, &curve.points) {
+            Ok(()) => applied += 1,
+            Err(error) => warn!(
+                device = %device_name,
+                curve = label,
+                ?error,
+                "libinput refused a custom acceleration curve"
+            ),
+        }
+    }
+    if applied == 0 {
+        warn!(
+            device = %device_name,
+            "accelProfile \"custom\" needs a valid customAccel curve; acceleration left unchanged"
+        );
+        return;
+    }
+    if let Err(error) = device.config_accel_apply(accel) {
+        warn!(device = %device_name, ?error, "failed to apply custom pointer acceleration");
     }
 }
 
@@ -812,5 +949,134 @@ mod motion_space_tests {
         let as_pointer = touchpad.as_pointer_config();
         assert_eq!(as_pointer.motion_space, None);
         assert_eq!(as_pointer.pointer_accel, Some(0.5));
+    }
+}
+
+#[cfg(test)]
+mod custom_accel_tests {
+    use super::*;
+
+    fn curve(step: f64, points: &[f64]) -> RuntimeInputAccelCurve {
+        RuntimeInputAccelCurve {
+            step,
+            points: points.to_vec(),
+        }
+    }
+
+    #[test]
+    fn custom_profile_parses_with_its_curves() {
+        let config: RuntimeInputConfig = serde_json::from_str(
+            r#"{"global":{"pointer":{"accelProfile":"custom","customAccel":{
+                "motion":{"step":1.5,"points":[0,1.2,3]},
+                "scroll":{"step":2,"points":[0,1]}}}},"device":{}}"#,
+        )
+        .unwrap();
+        let pointer = config.global.unwrap().pointer.unwrap();
+        assert_eq!(
+            pointer.accel_profile,
+            Some(RuntimeInputAccelProfile::Custom)
+        );
+        let custom = pointer.custom_accel.unwrap();
+        assert_eq!(custom.motion, Some(curve(1.5, &[0.0, 1.2, 3.0])));
+        assert_eq!(custom.scroll, Some(curve(2.0, &[0.0, 1.0])));
+        assert_eq!(custom.fallback, None);
+    }
+
+    #[test]
+    fn a_nan_from_javascript_refuses_the_curve_not_the_config() {
+        // JSON.stringify turns NaN and Infinity into null.
+        let pointer: RuntimePointerInputConfig = serde_json::from_str(
+            r#"{"leftHanded":true,"customAccel":{"motion":{"step":null,"points":[0,null]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(pointer.left_handed, Some(true));
+        let motion = pointer.custom_accel.unwrap().motion.unwrap();
+        assert!(motion.step.is_nan());
+        assert!(motion.problem().is_some());
+    }
+
+    #[test]
+    fn curves_outside_libinputs_limits_are_refused() {
+        assert_eq!(curve(1.0, &[0.0, 1.0]).problem(), None);
+        assert_eq!(curve(10000.0, &[0.0; 64]).problem(), None);
+        for bad in [
+            curve(0.0, &[0.0, 1.0]),
+            curve(-1.0, &[0.0, 1.0]),
+            curve(10001.0, &[0.0, 1.0]),
+            curve(f64::INFINITY, &[0.0, 1.0]),
+            curve(1.0, &[1.0]),
+            curve(1.0, &[0.0; 65]),
+            curve(1.0, &[0.0, -0.5]),
+            curve(1.0, &[0.0, 10000.5]),
+            curve(1.0, &[0.0, f64::NAN]),
+        ] {
+            assert!(bad.problem().is_some(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn libinput_agrees_with_the_limits() {
+        let accel = AccelConfig::new(AccelProfile::Custom).expect("libinput 1.23 or later");
+        let cases = [
+            curve(1.0, &[0.0, 1.0]),
+            curve(10000.0, &[10000.0; 64]),
+            curve(0.0, &[0.0, 1.0]),
+            curve(10001.0, &[0.0, 1.0]),
+            curve(1.0, &[1.0]),
+            curve(1.0, &[0.0; 65]),
+            curve(1.0, &[0.0, -0.5]),
+            curve(1.0, &[0.0, 10000.5]),
+        ];
+        for case in cases {
+            let ours = case.problem().is_none();
+            let libinputs = accel
+                .set_points(AccelType::Motion, case.step, &case.points)
+                .is_ok();
+            assert_eq!(ours, libinputs, "{case:?}");
+        }
+    }
+
+    #[test]
+    fn device_curves_replace_the_global_ones_as_a_whole() {
+        let mut pointer = RuntimePointerInputConfig {
+            accel_profile: Some(RuntimeInputAccelProfile::Custom),
+            custom_accel: Some(RuntimeInputCustomAccel {
+                motion: Some(curve(1.0, &[0.0, 1.0])),
+                scroll: Some(curve(1.0, &[0.0, 2.0])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        pointer.merge_from(&RuntimePointerInputConfig::default());
+        assert!(pointer.custom_accel.as_ref().unwrap().scroll.is_some());
+
+        let device = RuntimeInputCustomAccel {
+            motion: Some(curve(2.0, &[0.0, 3.0])),
+            ..Default::default()
+        };
+        pointer.merge_from(&RuntimePointerInputConfig {
+            custom_accel: Some(device.clone()),
+            ..Default::default()
+        });
+        assert_eq!(pointer.custom_accel, Some(device));
+        assert_eq!(
+            pointer.accel_profile,
+            Some(RuntimeInputAccelProfile::Custom)
+        );
+    }
+
+    #[test]
+    fn touchpads_pass_their_curves_to_libinput() {
+        let touchpad = RuntimeTouchpadInputConfig {
+            accel_profile: Some(RuntimeInputAccelProfile::Custom),
+            custom_accel: Some(RuntimeInputCustomAccel {
+                fallback: Some(curve(1.0, &[0.0, 1.0])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let pointer = touchpad.as_pointer_config();
+        assert_eq!(pointer.accel_profile, touchpad.accel_profile);
+        assert_eq!(pointer.custom_accel, touchpad.custom_accel);
     }
 }

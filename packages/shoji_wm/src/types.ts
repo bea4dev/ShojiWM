@@ -2791,7 +2791,43 @@ export interface InputDeviceInfo {
   kind: InputDeviceKindFlags;
 }
 
-export type InputAccelProfile = "adaptive" | "flat";
+/**
+ * `"custom"` uses the curves of `customAccel` (libinput's custom profile).
+ * `"custom"` は `customAccel` のカーブを使います（libinput のカスタムプロファイル）。
+ */
+export type InputAccelProfile = "adaptive" | "flat" | "custom";
+
+/**
+ * A custom acceleration function: the pointer speed `points[i]` at the device
+ * speed `i * step` (device units per millisecond), with libinput interpolating
+ * between them. 2 to 64 points, each from 0 to 10000; `step` above 0 and at
+ * most 10000. A curve outside these limits (or with `NaN`) is skipped with a
+ * warning in the log. Fitting the values to the device's DPI is up to the
+ * config.
+ * カスタム加速関数です。デバイス速度 `i * step`（デバイス単位/ミリ秒）でのポインター速度が
+ * `points[i]` で、その間は libinput が補間します。点は 2〜64 個で各値は 0〜10000、`step` は
+ * 0 より大きく 10000 以下です。この範囲外（または `NaN` を含む）カーブは、ログに警告を出して
+ * 使われません。値をデバイスの DPI に合わせるのは config 側の役目です。
+ */
+export interface InputAccelCurve {
+  step: number;
+  points: number[];
+}
+
+/**
+ * The functions of `accelProfile: "custom"`, one per kind of movement.
+ * `fallback` is used for movement without a function of its own; a device
+ * that has no such movement (scrolling, on some) ignores its function.
+ * `accelProfile: "custom"` の関数で、動きの種類ごとに1つです。`fallback` は自分の関数が
+ * ない動きに使われます。その動きを持たないデバイス（一部のスクロールなど）は無視します。
+ */
+export interface InputCustomAccel {
+  fallback?: InputAccelCurve;
+  /** Pointer motion. / ポインターの移動。 */
+  motion?: InputAccelCurve;
+  /** Scrolling (wheel, touchpad). / スクロール（ホイール、タッチパッド）。 */
+  scroll?: InputAccelCurve;
+}
 export type InputMotionSpace = "logical" | "physical";
 export type InputClickMethod = "buttonAreas" | "clickfinger";
 export type InputScrollMethod = "none" | "twoFinger" | "edge" | "onButtonDown";
@@ -2826,8 +2862,19 @@ export interface KeyboardInputConfig {
 }
 
 export interface PointerInputConfig {
+  /** Ignored with `accelProfile: "custom"`. / `accelProfile: "custom"` では無視されます。 */
   pointerAccel?: number;
   accelProfile?: InputAccelProfile;
+  /**
+   * The curves of `accelProfile: "custom"`, passed to libinput as they are;
+   * ignored with the other profiles. A device's `customAccel` replaces the
+   * global one as a whole. Without a valid curve, `"custom"` leaves the
+   * device's acceleration as it was.
+   * `accelProfile: "custom"` のカーブで、そのまま libinput に渡されます。ほかのプロファイルでは
+   * 無視されます。デバイスごとの `customAccel` は global のものを丸ごと置き換えます。有効な
+   * カーブが1つもなければ、`"custom"` はデバイスの加速をそのままにします。
+   */
+  customAccel?: InputCustomAccel;
   /**
    * Coordinate space relative pointer motion is interpreted in.
    * Defaults to `"logical"`.

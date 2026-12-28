@@ -35,7 +35,7 @@ serde_json = "1.0.140"
 rustc-hash = "2.1.1"
 bumpalo = { version = "3.20.2", features = ["allocator-api2"] }
 hashbrown = { version = "0.15.5", features = ["allocator-api2"] }
-input = "0.10.0"
+input = { version = "0.10.0", features = ["libinput_1_23"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 # Moves log writes off the compositor thread; see `init_logging` for why a

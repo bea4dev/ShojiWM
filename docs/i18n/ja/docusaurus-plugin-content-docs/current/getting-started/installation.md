@@ -33,6 +33,7 @@ ShojiWM は1つのスクリプト `dist/install.sh` でソースからインス�
 ShojiWM は一部の LTS ディストリビューションより新しいシステムパッケージを必要とします。
 
 - `libwayland` **1.23** 以上 —— 実行時に必須です。古いと起動直後に `NoWaylandLib` で終了します
+- `libinput` **1.23** 以上 —— カスタム加速カーブの関数をリンクしています
 - `xwayland` **23.1** 以上 —— 内蔵の xwayland-satellite に必要です（古い場合は
   `SHOJI_XWAYLAND_SATELLITE=off` で代替できます）
 - PipeWire **0.3.77** 以上 —— xdg-desktop-portal バックエンドのビルドにのみ必要です

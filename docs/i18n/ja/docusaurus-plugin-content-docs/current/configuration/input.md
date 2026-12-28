@@ -149,8 +149,9 @@ Rust ではこの通知に、キーボードの宛先であるウィンドウ（
 
 | フィールド | 型 | 意味 |
 | --- | --- | --- |
-| `pointerAccel` | `number` | 加速の速さ、`-1.0`〜`1.0` |
-| `accelProfile` | `"adaptive" \| "flat"` | 加速カーブ（`"flat"` は等倍・加速なし） |
+| `pointerAccel` | `number` | 加速の速さ、`-1.0`〜`1.0`（`"custom"` では無視） |
+| `accelProfile` | `"adaptive" \| "flat" \| "custom"` | 加速カーブ（`"flat"` は等倍・加速なし、`"custom"` は `customAccel` のカーブ） |
+| `customAccel` | `InputCustomAccel` | カスタムプロファイルのカーブ（下記） |
 | `naturalScroll` | `boolean` | スクロール方向を反転 |
 | `leftHanded` | `boolean` | 左右ボタンを入れ替え |
 | `middleEmulation` | `boolean` | 左＋右で中クリックをエミュレート |
@@ -158,6 +159,41 @@ Rust ではこの通知に、キーボードの宛先であるウィンドウ（
 ```ts
 input.global = {pointer: {accelProfile: 'flat', pointerAccel: 0.0}};
 ```
+
+### カスタム加速カーブ
+
+`accelProfile: "custom"` は libinput のカスタムプロファイルです。カーブを点列で指定すると、
+ShojiWM はそれをそのまま libinput に渡します。`customAccel` には動きの種類ごとにカーブを
+指定でき、どれも省略できます。
+
+| フィールド | 動き |
+| --- | --- |
+| `motion` | ポインターの移動 |
+| `scroll` | スクロール（ホイール、タッチパッド） |
+| `fallback` | 自分のカーブがないすべての動き |
+
+カーブは `{step, points}` です。`points[i]` はデバイス速度 `i * step`（デバイス単位/ミリ秒）
+でのポインター速度で、点の間は libinput が補間します。点は 2〜64 個で各値は 0〜10000、
+`step` は 0 より大きく 10000 以下です。この範囲外のカーブや `NaN` を含むカーブは、ログに警告を
+出して使われません。有効なカーブが1つもなければ、デバイスの加速は元のままです。値をマウスの
+DPI に合わせるのは利用者側の役目です。
+
+```ts
+input.global = {
+  pointer: {
+    accelProfile: 'custom',
+    customAccel: {
+      // ゆっくりならほぼ等倍、速いと 2 倍強。
+      motion: {step: 0.5, points: [0, 0.5, 1.1, 1.9, 2.9, 4.1, 5.5, 7.5]},
+    },
+  },
+};
+```
+
+デバイスごとの `customAccel` は global のものを丸ごと置き換えます。libinput 1.23 以上が
+必要です。カーブを編集できるシェルは、IPC ソケット（`shoji_wm/ipc` の `createIpcServer()`。
+[プロセスと環境変数](./processes-and-env.md)を参照）で config に送り、config がそれをここに
+設定します。
 
 ## タッチパッド設定
 
@@ -173,7 +209,7 @@ input.global = {pointer: {accelProfile: 'flat', pointerAccel: 0.0}};
 | `scrollFactor` | `number` | スクロール速度の倍率 |
 | `disableWhileTyping` | `boolean` | タイプ中はパッドを無視 |
 
-…に加えて、すべてのポインターフィールド（`pointerAccel`・`accelProfile`・
+…に加えて、すべてのポインターフィールド（`pointerAccel`・`accelProfile`・`customAccel`・
 `naturalScroll`・`leftHanded`・`middleEmulation`）も使えます。
 
 ```ts
