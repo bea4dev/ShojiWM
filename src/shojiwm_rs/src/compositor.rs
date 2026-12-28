@@ -527,6 +527,10 @@ pub struct KeyBindOptions {
     /// A key or a mouse button: the handler runs and the event still reaches
     /// the client.
     pub non_consuming: bool,
+    /// A key or a modifier tap: also fire while the focused client inhibits
+    /// the compositor's shortcuts (a remote desktop or a VM capturing the
+    /// keyboard). Mouse bindings are never inhibited.
+    pub inhibited: bool,
 }
 
 impl KeyBindOptions {
@@ -556,6 +560,11 @@ impl KeyBindOptions {
 
     pub fn non_consuming(mut self) -> Self {
         self.non_consuming = true;
+        self
+    }
+
+    pub fn inhibited(mut self) -> Self {
+        self.inhibited = true;
         self
     }
 }
@@ -597,6 +606,7 @@ impl KeyController {
                 repeat: false,
                 transparent: false,
                 non_consuming: false,
+                inhibited: false,
             },
             handler,
         );
@@ -631,6 +641,7 @@ impl KeyController {
                 repeat: options.repeat,
                 transparent: options.transparent,
                 non_consuming: options.non_consuming,
+                inhibited: options.inhibited,
             },
             handler,
         );
@@ -650,6 +661,7 @@ impl KeyController {
                 repeat: false,
                 transparent: false,
                 non_consuming: false,
+                inhibited: false,
             },
             handler,
         );

@@ -2537,6 +2537,20 @@ export interface KeyBindingOptions {
    * ほかのバインドと同じく、修飾キーがショートカットと完全に一致するときだけ発火します。
    */
   nonConsuming?: boolean;
+  /**
+   * Keys and modifier taps only: also fire while the focused client inhibits
+   * the compositor's shortcuts (`zwp_keyboard_shortcuts_inhibitor_v1`), as a
+   * remote desktop, a VM or a game streaming client does to capture the
+   * keyboard. Without it, such a client gets the keys instead. Mouse bindings
+   * are never inhibited, so the option is rejected on them.
+   * キーと修飾キーのタップ専用: フォーカス中のクライアントがコンポジターの
+   * ショートカットを抑止している間（`zwp_keyboard_shortcuts_inhibitor_v1`。
+   * リモートデスクトップ、仮想マシン、ゲームストリーミングのクライアントが
+   * キーボードを捕まえるときに使います）も発火します。付けないバインドのキーは
+   * そのクライアントに届きます。マウスのバインドは抑止されないので、マウスには
+   * 使えません。
+   */
+  inhibited?: boolean;
 }
 
 /**

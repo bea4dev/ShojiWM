@@ -67,6 +67,17 @@ function setFocus(id: string) {
   }
 }
 
+/** The focused window lets the keyboard go, to no other window. */
+function unfocus(id: string) {
+  const handle = handles.get(id);
+  if (!handle?.snapshot.isFocused) {
+    return;
+  }
+  handle.snapshot = { ...handle.snapshot, isFocused: false };
+  handle.update(handle.snapshot);
+  wm.onFocus(handle.window, false);
+}
+
 function focused(): string | undefined {
   return [...handles.values()].find((handle) => handle.snapshot.isFocused)?.window.id;
 }
@@ -94,12 +105,15 @@ function start(...outputs: OutputStateSnapshot[]) {
 
 let nextId = 0;
 
-function openWindow(width = 900): WaylandWindow {
+function openWindow(width = 900, isResizable = true): WaylandWindow {
   nextId += 1;
   const id = `window-${nextId}`;
   const area = { x: 0, y: 0, width, height: 600 };
   const actions = new Proxy(
-    { focus: () => setFocus(id) } as Partial<WaylandWindowActions>,
+    {
+      focus: () => setFocus(id),
+      unfocus: () => unfocus(id),
+    } as Partial<WaylandWindowActions>,
     { get: (target, key) => Reflect.get(target, key) ?? (() => {}) },
   ) as WaylandWindowActions;
   const snapshot = {
@@ -114,7 +128,7 @@ function openWindow(width = 900): WaylandWindow {
     isXwayland: false,
     decoration: {},
     sizeConstraints: { min: { width: 100, height: 100 } },
-    isResizable: true,
+    isResizable,
     isTransient: false,
     interaction: {},
   } as unknown as WaylandWindowSnapshot;
@@ -258,4 +272,54 @@ test("with the warp off the cursor stays", () => {
   wm.focusTile(-1);
   assert.equal(focused(), a.id);
   assert.equal(warps.length, 0);
+});
+
+// Switching workspaces: the keyboard goes to a window shown on the new one, or
+// to none — a hidden window would keep the user's keys and its pointer lock.
+
+const ONE = () => output("DP-1", 1600, 1000, 0);
+
+for (const tiled of [true, false]) {
+  test(`${tiled ? "tiled" : "floating"}: an empty workspace takes the keyboard from the window left behind`, () => {
+    start(ONE());
+    pointerTo(800, 500, "DP-1");
+    if (tiled) {
+      wm.toggleCurrentWorkspaceTiling();
+    }
+    const a = openWindow();
+    wm.switchWorkspaceTo("DP-1", 2);
+    assert.equal(focused(), undefined);
+    wm.switchWorkspaceTo("DP-1", 1);
+    assert.equal(focused(), a.id);
+  });
+}
+
+test("a tiled workspace holding only a floating window focuses it", () => {
+  start(ONE());
+  pointerTo(800, 500, "DP-1");
+  wm.switchWorkspaceTo("DP-1", 2);
+  wm.toggleCurrentWorkspaceTiling();
+  const dialog = openWindow(400, false);
+  wm.switchWorkspaceTo("DP-1", 1);
+  openWindow();
+  wm.switchWorkspaceTo("DP-1", 2);
+  assert.equal(focused(), dialog.id);
+});
+
+test("a minimized active window does not get the keyboard back", () => {
+  start(ONE());
+  pointerTo(800, 500, "DP-1");
+  wm.switchWorkspaceTo("DP-1", 2);
+  const minimized = openWindow();
+  wm.onWindowMinimizeRequest({
+    window: minimized,
+    minimized: true,
+    source: "api",
+  } as Parameters<HybridWindowManager["onWindowMinimizeRequest"]>[0]);
+  wm.switchWorkspaceTo("DP-1", 1);
+  const a = openWindow();
+  wm.switchWorkspaceTo("DP-1", 2);
+  assert.equal(focused(), undefined);
+  wm.switchWorkspaceTo("DP-1", 1);
+  assert.equal(focused(), a.id);
 });

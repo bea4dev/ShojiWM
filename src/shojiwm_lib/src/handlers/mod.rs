@@ -256,7 +256,8 @@ impl KeyboardShortcutsInhibitHandler for ShojiWM {
 
     // Granted at once, as sway and niri do: a client asks only when the user
     // turned on an option such as Moonlight's "capture keyboard". The
-    // inhibitor only counts while its surface holds keyboard focus.
+    // inhibitor only counts while its surface holds keyboard focus, and the
+    // bindings marked `inhibited` and VT switching still fire under it.
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
         inhibitor.activate();
     }

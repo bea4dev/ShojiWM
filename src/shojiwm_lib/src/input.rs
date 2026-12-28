@@ -191,19 +191,18 @@ impl ShojiWM {
     /// release bindings of every modifier it lets go of, whatever changed it:
     /// a key release, a virtual keyboard's `modifiers` request, or a keymap
     /// switch. Not while the session is locked or an input grab takes the
-    /// keyboard, like every other binding.
+    /// keyboard, nor while the focused client inhibits shortcuts unless the
+    /// binding is `inhibited`, like every other binding.
     pub(crate) fn set_keyboard_modifiers(
         &mut self,
         modifiers: smithay::input::keyboard::ModifiersState,
     ) {
         use crate::runtime_key_binding::ModifierClass;
         let previous = std::mem::replace(&mut self.current_keyboard_modifiers, modifiers);
-        if self.session_lock_active
-            || self.runtime_input_grab.is_some()
-            || self.keyboard_shortcuts_inhibited()
-        {
+        if self.session_lock_active || self.runtime_input_grab.is_some() {
             return;
         }
+        let shortcuts_inhibited = self.keyboard_shortcuts_inhibited();
         for (class, was_down, is_down) in [
             (ModifierClass::Ctrl, previous.ctrl, modifiers.ctrl),
             (ModifierClass::Alt, previous.alt, modifiers.alt),
@@ -214,7 +213,10 @@ impl ShojiWM {
                 continue;
             }
             for binding in &self.runtime_key_bindings {
-                if binding.transparent && binding.shortcut.modifier_class() == Some(class) {
+                if binding.transparent
+                    && (binding.inhibited || !shortcuts_inhibited)
+                    && binding.shortcut.modifier_class() == Some(class)
+                {
                     self.pending_tap_binding_ids.push(binding.id.clone());
                 }
             }
@@ -509,8 +511,12 @@ impl ShojiWM {
                 .seat
                 .get_keyboard()
                 .is_some_and(|keyboard| keyboard.pressed_keys().contains(&keycode));
+            let inhibited = state.keyboard_shortcuts_inhibited();
             let allowed = state.runtime_key_bindings.iter().any(|binding| {
-                binding.id == id && binding.repeat && (binding.locked || !state.session_lock_active)
+                binding.id == id
+                    && binding.repeat
+                    && (binding.locked || !state.session_lock_active)
+                    && (binding.inhibited || !inhibited)
             });
             if !held || !allowed {
                 state.key_binding_repeat = None;
@@ -1362,11 +1368,12 @@ impl ShojiWM {
                     }
                 };
                 let shortcuts_inhibited = self.keyboard_shortcuts_inhibited();
-                let runtime_key_bindings = if shortcuts_inhibited {
-                    Vec::new()
-                } else {
-                    self.runtime_key_bindings.clone()
-                };
+                let runtime_key_bindings = self
+                    .runtime_key_bindings
+                    .iter()
+                    .filter(|binding| binding.inhibited || !shortcuts_inhibited)
+                    .cloned()
+                    .collect::<Vec<_>>();
 
                 let action = self
                     .seat
@@ -1495,19 +1502,12 @@ impl ShojiWM {
                                 return data.key_binding_filter_result(binding);
                             }
 
-                            // An inhibiting client gets every key but VT
-                            // switching, the way out of a client that never
-                            // lets go.
-                            if shortcuts_inhibited {
-                                return match vt_switch_target(modifiers, &handle) {
-                                    Some(vt)
-                                        if key_phase
-                                            == crate::runtime_key_binding::RuntimeKeyBindingPhase::Press =>
-                                    {
-                                        FilterResult::Intercept(KeyboardAction::ChangeVt(vt))
-                                    }
-                                    _ => FilterResult::Forward,
-                                };
+                            // An inhibiting client gets every key but the
+                            // bindings marked `inhibited` and VT switching,
+                            // the way out of a client that never lets go.
+                            if shortcuts_inhibited && vt_switch_target(modifiers, &handle).is_none()
+                            {
+                                return FilterResult::Forward;
                             }
 
                             if matches!(

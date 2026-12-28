@@ -2844,6 +2844,138 @@ fn driver_load_error(path: &Path, step: &str, error: &dyn std::fmt::Display) -> 
     ))
 }
 
+/// Scanout formats for an output showing the 8-bit composite as it is. Intel's
+/// framebuffer compression (i915 FBC), which saves memory bandwidth and power,
+/// runs only on 8-bit formats without alpha, hence XRGB8888 first.
+const SCANOUT_FORMATS_8BIT: [Format; 2] = [Format::Xrgb8888, Format::Argb8888];
+/// Scanout formats for an output whose picture goes through the encode pass
+/// (`hdr_pipeline`): the PQ curve bands visibly at 8 bits, and so does the
+/// reshaping by an ICC profile's LUT.
+const SCANOUT_FORMATS_10BIT: [Format; 2] = [Format::Abgr2101010, Format::Argb2101010];
+
+/// `SHOJI_FORCE_10BIT`: scan out every output at 10 bits, as before 8-bit
+/// scanout was preferred.
+fn force_10bit_scanout() -> bool {
+    crate::env_flag!("SHOJI_FORCE_10BIT")
+}
+
+/// Whether `output_name` needs a 10-bit scanout buffer: it runs HDR10 or has a
+/// monitor ICC profile, the same test the render path uses to engage the
+/// encode pass.
+fn output_wants_10bit_scanout(state: &ShojiWM, output_name: &str) -> bool {
+    force_10bit_scanout()
+        || state.output_icc.contains_key(output_name)
+        || state
+            .output_color
+            .get(output_name)
+            .is_some_and(|color| matches!(color.mode, crate::color::OutputColorMode::Hdr10 { .. }))
+}
+
+/// Give each DRM output the scanout depth its color pipeline needs. The
+/// swapchain format is fixed when the output is created, which is before the
+/// config says whether it runs HDR or has a profile, and both change at runtime
+/// without recreating the output; so the format is switched here, through
+/// smithay's `set_format`. The new swapchain has no history, so the next frame
+/// is drawn in full. A switch the driver refuses keeps the current format.
+/// Returns whether any output changed format.
+fn sync_output_scanout_formats(state: &mut ShojiWM) -> bool {
+    let mut wanted = Vec::new();
+    for (&node, backend) in &state.tty_backends {
+        for (&crtc, surface) in &backend.surfaces {
+            if matches!(surface.target, SurfaceTarget::Drm(_)) {
+                let name = surface.output.name();
+                wanted.push((node, crtc, output_wants_10bit_scanout(state, &name), name));
+            }
+        }
+    }
+
+    let mut changed = false;
+    for (node, crtc, ten_bit, output_name) in wanted {
+        let Some(backend) = state.tty_backends.get(&node) else {
+            continue;
+        };
+        let Some(SurfaceTarget::Drm(drm_output)) =
+            backend.surfaces.get(&crtc).map(|surface| &surface.target)
+        else {
+            continue;
+        };
+        let candidates = if ten_bit {
+            SCANOUT_FORMATS_10BIT
+        } else {
+            SCANOUT_FORMATS_8BIT
+        };
+        let current = drm_output.format();
+        if candidates.contains(&current) {
+            continue;
+        }
+        let render_formats = backend.renderer.egl_context().dmabuf_render_formats();
+        let switched = drm_output.with_compositor(|compositor| {
+            // An output smithay could only bring up with implicit modifiers
+            // stays on them.
+            let implicit_only = compositor
+                .modifiers()
+                .iter()
+                .all(|modifier| *modifier == smithay::backend::allocator::Modifier::Invalid);
+            let mut errors = Vec::new();
+            for code in candidates {
+                let modifiers = render_formats
+                    .iter()
+                    .filter(|format| format.code == code)
+                    .map(|format| format.modifier)
+                    .filter(|modifier| {
+                        !implicit_only
+                            || *modifier == smithay::backend::allocator::Modifier::Invalid
+                    })
+                    .collect::<Vec<_>>();
+                if modifiers.is_empty() {
+                    continue;
+                }
+                let allocator = GbmAllocator::new(
+                    backend.gbm.clone(),
+                    BufferObjectFlags::RENDERING | BufferObjectFlags::SCANOUT,
+                );
+                match compositor.set_format(allocator, code, modifiers) {
+                    Ok(()) => {
+                        // Makes the next frame a full one even without damage,
+                        // so the new buffers reach the screen right away.
+                        if let Err(error) = compositor.reset_state() {
+                            warn!(
+                                ?error,
+                                "failed to reset drm surface state after a format switch"
+                            );
+                        }
+                        return Ok(code);
+                    }
+                    Err(error) => errors.push(format!("{code:?}: {error}")),
+                }
+            }
+            Err(errors)
+        });
+        match switched {
+            Ok(format) => {
+                info!(
+                    output = %output_name,
+                    from = ?current,
+                    to = ?format,
+                    "switched scanout format for the output's color pipeline"
+                );
+                changed = true;
+            }
+            Err(errors) => warn!(
+                output = %output_name,
+                current = ?current,
+                ten_bit,
+                ?errors,
+                "could not switch the scanout format; keeping the current one"
+            ),
+        }
+    }
+    if changed {
+        state.schedule_redraw();
+    }
+    changed
+}
+
 pub fn device_added(
     state: &mut ShojiWM,
     loop_handle: &LoopHandle<'_, ShojiWM>,
@@ -3017,11 +3149,13 @@ pub fn device_added(
         allocator,
         exporter,
         Some(gbm.clone()),
-        if std::env::var_os("SHOJI_FORCE_10BIT").is_some() {
-            vec![Format::Abgr2101010, Format::Argb2101010, Format::Argb8888]
+        // Outputs start 8-bit: whether one runs HDR or has an ICC profile is only
+        // known once the config is in, and `sync_output_scanout_formats` then
+        // switches those to 10 bits.
+        if force_10bit_scanout() {
+            [SCANOUT_FORMATS_10BIT, SCANOUT_FORMATS_8BIT].concat()
         } else {
-            // Prefer 8-bit XRGB8888/ARGB8888 on SDR outputs so Intel i915 FBC activates
-            vec![Format::Xrgb8888, Format::Argb8888, Format::Abgr2101010, Format::Argb2101010]
+            [SCANOUT_FORMATS_8BIT, SCANOUT_FORMATS_10BIT].concat()
         },
         render_formats,
     );
@@ -14287,7 +14421,9 @@ fn connector_connected(
         surface.redraw_state = TtyRedrawState::Queued;
     }
     // An unchanged display config is not sent again on hotplug, so this is
-    // where a profile configured for this output starts applying.
+    // where a profile configured for this output starts applying, and where an
+    // output already known to run HDR gets its 10-bit buffers.
+    sync_output_scanout_formats(state);
     announce_output_icc_profiles(state);
     state.apply_runtime_display_configuration();
     state.notify_runtime_outputs_changed();
@@ -14801,8 +14937,9 @@ pub fn refresh_tty_output_color_modes(state: &mut crate::state::ShojiWM) -> bool
         // of its colour state.
         state.reapply_gamma();
     }
+    let format_changed = sync_output_scanout_formats(state);
     announce_output_icc_profiles(state);
-    if !changed_outputs.is_empty() || icc_changed {
+    if !changed_outputs.is_empty() || icc_changed || format_changed {
         for output in state.space.outputs() {
             if changed_outputs.contains(&output.name()) {
                 state

@@ -47,6 +47,11 @@ pub struct RuntimeKeyBindingEntry {
     /// the client it was meant for (Hyprland's `n` flag).
     #[serde(default)]
     pub non_consuming: bool,
+    /// Keys and modifier taps: also fire while the focused client inhibits
+    /// the compositor's shortcuts (`zwp_keyboard_shortcuts_inhibitor_v1`),
+    /// as sway's `--inhibited` does. Mouse bindings are never inhibited.
+    #[serde(default)]
+    pub inhibited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Default)]
@@ -116,6 +121,14 @@ impl RuntimeKeyBindingEntry {
                 self.shortcut.clone(),
             ));
         }
+        // A shortcuts inhibitor takes only the keyboard: mouse bindings fire
+        // under one anyway.
+        if self.inhibited && (shortcut.wheel_direction.is_some() || shortcut.mouse_button.is_some())
+        {
+            return Err(RuntimeKeyBindingParseError::InhibitedRequiresKeyboard(
+                self.shortcut.clone(),
+            ));
+        }
         Ok(CompiledRuntimeKeyBinding {
             id: self.id.clone(),
             phase: self.on,
@@ -125,6 +138,7 @@ impl RuntimeKeyBindingEntry {
             repeat: self.repeat,
             transparent: self.transparent,
             non_consuming: self.non_consuming,
+            inhibited: self.inhibited,
         })
     }
 }
@@ -159,6 +173,8 @@ pub struct CompiledRuntimeKeyBinding {
     pub transparent: bool,
     /// Runs without taking the key or the button from the client.
     pub non_consuming: bool,
+    /// Also fires while the focused client inhibits shortcuts.
+    pub inhibited: bool,
 }
 
 impl CompiledRuntimeKeyBinding {
@@ -289,6 +305,10 @@ pub enum RuntimeKeyBindingParseError {
     TransparentWithin(String),
     #[error("`nonConsuming` on `{0}` only applies to a key or a mouse button")]
     NonConsumingRequiresKeyOrButton(String),
+    #[error(
+        "`inhibited` on `{0}` only applies to a key or a modifier tap: mouse bindings are never inhibited"
+    )]
+    InhibitedRequiresKeyboard(String),
     #[error("shortcut `{shortcut}` contains unknown modifier `{modifier}`")]
     UnknownModifier { shortcut: String, modifier: String },
     #[error("shortcut `{shortcut}` contains duplicate modifier `{modifier}`")]
@@ -523,6 +543,7 @@ mod tests {
             repeat: false,
             transparent: false,
             non_consuming: false,
+            inhibited: false,
         }
     }
 
@@ -665,15 +686,44 @@ mod tests {
     }
 
     #[test]
+    fn inhibited_needs_a_key_or_a_tap() {
+        let inhibited = |shortcut: &str, on| RuntimeKeyBindingEntry {
+            inhibited: true,
+            ..entry(shortcut, on)
+        };
+        for (shortcut, on) in [
+            ("Super+Escape", RuntimeKeyBindingPhase::Press),
+            ("Super", RuntimeKeyBindingPhase::Release),
+        ] {
+            assert!(
+                inhibited(shortcut, on).compile().unwrap().inhibited,
+                "{shortcut}"
+            );
+        }
+        for shortcut in ["Super+WheelScrollUp", "Super+MouseForward"] {
+            assert!(matches!(
+                inhibited(shortcut, RuntimeKeyBindingPhase::Press).compile(),
+                Err(RuntimeKeyBindingParseError::InhibitedRequiresKeyboard(_)),
+            ));
+        }
+        assert!(
+            !entry("Super+Escape", RuntimeKeyBindingPhase::Press)
+                .compile()
+                .unwrap()
+                .inhibited
+        );
+    }
+
+    #[test]
     fn options_default_off_on_the_wire() {
         let entry: RuntimeKeyBindingEntry =
             serde_json::from_str(r#"{"id":"a","shortcut":"Super+T","on":"press"}"#).unwrap();
-        assert!(!entry.locked && !entry.repeat);
+        assert!(!entry.locked && !entry.repeat && !entry.inhibited);
         let entry: RuntimeKeyBindingEntry = serde_json::from_str(
-            r#"{"id":"a","shortcut":"XF86AudioMute","locked":true,"repeat":true}"#,
+            r#"{"id":"a","shortcut":"XF86AudioMute","locked":true,"repeat":true,"inhibited":true}"#,
         )
         .unwrap();
-        assert!(entry.locked && entry.repeat);
+        assert!(entry.locked && entry.repeat && entry.inhibited);
     }
 
     #[test]

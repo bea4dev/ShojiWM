@@ -13,6 +13,7 @@ interface RuntimeKeyBindingConfigEntry {
   repeat?: boolean;
   transparent?: boolean;
   non_consuming?: boolean;
+  inhibited?: boolean;
 }
 
 type KeyBindingHandler = () => void;
@@ -84,6 +85,7 @@ export const KEY_BINDING_CONTROLLER: KeyBindingController = {
       ...(options?.repeat ? { repeat: true } : {}),
       ...(options?.transparent ? { transparent: true } : {}),
       ...(options?.nonConsuming ? { non_consuming: true } : {}),
+      ...(options?.inhibited ? { inhibited: true } : {}),
     };
 
     registrationEntriesTarget().set(id, entry);

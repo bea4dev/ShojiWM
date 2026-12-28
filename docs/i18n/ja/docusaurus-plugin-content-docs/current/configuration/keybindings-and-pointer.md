@@ -20,7 +20,7 @@ COMPOSITOR.key.bind('terminal', 'Super+T', () => {
 | `id` | `string` | 一意な名前（ヘルプ UI に表示）。同じ id で再登録すると上書き。 |
 | `shortcut` | `string` | モディファイア＋キーの記法（例: `"Super+Shift+Left"`） |
 | `handler` | `() => void` | ショートカット発火時に呼ばれる |
-| `options` | `{on?: "press" \| "release", within?: number, transparent?: boolean, nonConsuming?: boolean}` | 発火タイミング。デフォルトは `"press"`。`within` は下の「タップバインド」を参照 |
+| `options` | `{on?: "press" \| "release", within?: number, transparent?: boolean, nonConsuming?: boolean, inhibited?: boolean}` | 発火タイミング。デフォルトは `"press"`。`within` は下の「タップバインド」を参照 |
 
 ### ショートカットの記法
 
@@ -165,10 +165,35 @@ Ctrl+クリックには別のバインドが必要です。キーはハンドラ
 バインドよりも先に `Escape` がそれを閉じるため、`Escape` のバインドは実行されず、
 クライアントにもキーは届きません。
 
+### キーボードを捕まえるクライアント（`inhibited`）
+
+クライアントは、キーボードフォーカスを持っている間すべてのキーを自分に渡すよう
+コンポジターに求めることができます（`zwp_keyboard_shortcuts_inhibitor_v1`）。
+リモートデスクトップ、仮想マシン、Moonlight のようなゲームストリーミングの
+クライアントが、キーボードを捕まえるときに使います。ShojiWM はこの要求を許可します。
+そのクライアントにフォーカスがある間は、`Super+Shift+Q` と `Super+Shift+R` も含めて
+キーバインドも修飾キーのタップも発火せず、キーはクライアントに届きます。残るのは
+VT 切り替え（`Ctrl+Alt+F1`〜`F12`）だけで、マウスで別のウィンドウにフォーカスを
+移すと抑止は終わります。マウスのバインドには影響しません。
+
+`inhibited: true` を付けたバインドは、そのようなクライアントにフォーカスがあっても
+発火するので、キーボードで抜け出す手段にできます。
+
+```ts
+// ランチャーがキーボードフォーカスを取るので、キーもクライアントから離れます。
+COMPOSITOR.key.bind('launcher', 'Super+Space', () => {
+  COMPOSITOR.process.spawn({command: ['fuzzel']});
+}, {inhibited: true});
+```
+
+キーと修飾キーのタップに使え、マウスボタンとホイールでは拒否されます。Rust では
+`KeyBindOptions::new().inhibited()` です。
+
 ### 終了とリロード
 
 `Super+Shift+Q`（終了）と `Super+Shift+R`（設定のリロード）はコンポジター組み込みで、
-設定が壊れていても常に使えます。同じ2つの操作はコマンドラインからも行えるので、
+設定が壊れていても常に使えます（ただし、クライアントが
+[キーボードを捕まえている](#キーボードを捕まえるクライアントinhibited)間は除きます）。同じ2つの操作はコマンドラインからも行えるので、
 ステータスバーやスクリプト、独自のキーバインドから呼び出せます。
 
 ```sh

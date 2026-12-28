@@ -2354,13 +2354,18 @@ export class HybridWindowManager {
   }
 
   /**
-   * The keyboard follows a switch to `to`: its active window takes it, or, on
-   * an empty workspace, the window left behind on `from` gives it up, as on
-   * Hyprland. A hidden window keeping the keyboard would also keep its pointer
-   * lock (Moonlight, games) and the user's keys.
+   * The keyboard follows a switch to `to`: its active window takes it, else
+   * the topmost window shown there (a tiled workspace holding only floating
+   * windows has no active one). With nothing shown, the window left behind on
+   * `from` gives it up, as on Hyprland. A hidden window keeping the keyboard
+   * would also keep its pointer lock (Moonlight, games) and the user's keys;
+   * so does a minimized one, which is why a minimized active window is passed
+   * over.
    */
   private focusSwitchedWorkspace(from: Workspace, to: Workspace) {
-    if (to.focusActiveWindow()) {
+    const target = to.activeFocusTarget() ?? this.topmostWindowOn(to);
+    if (target) {
+      target.focus();
       return;
     }
     from.focusedWindow()?.unfocus();
@@ -5630,13 +5635,11 @@ export class Workspace {
     return candidates[0].index - direction;
   }
 
-  /** Whether there was an active window to focus. */
-  public focusActiveWindow(): boolean {
+  public focusActiveWindow() {
     const active = this.windows.find(
       (window) => window.id === this.activeWindowId,
     );
     active?.focus();
-    return active !== undefined;
   }
 
   public shouldTile(window: WaylandWindow): boolean {

@@ -2266,12 +2266,20 @@ impl HybridWindowManager {
         self.outbox.workspaces_changed = true;
     }
 
-    /// The keyboard follows a switch to `to`: its active window takes it, or,
-    /// on an empty workspace, the window left behind on `from` gives it up, as
-    /// on Hyprland. A hidden window keeping the keyboard would also keep its
-    /// pointer lock (Moonlight, games) and the user's keys.
+    /// The keyboard follows a switch to `to`: its active window takes it,
+    /// else the topmost window shown there (a tiled workspace holding only
+    /// floating windows has no active one). With nothing shown, the window
+    /// left behind on `from` gives it up, as on Hyprland. A hidden window
+    /// keeping the keyboard would also keep its pointer lock (Moonlight,
+    /// games) and the user's keys; so does a minimized one, which is why a
+    /// minimized active window is passed over.
     fn focus_switched_workspace(&mut self, from: u64, to: u64) {
-        if self.ws(to).focus_active_window() {
+        let target = self
+            .ws(to)
+            .active_focus_target()
+            .or_else(|| self.topmost_window_on(to));
+        if let Some(target) = target {
+            target.focus();
             return;
         }
         if let Some(window) = self.ws(from).focused_window() {
