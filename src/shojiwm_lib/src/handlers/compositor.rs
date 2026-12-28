@@ -210,12 +210,11 @@ fn capture_close_snapshot_before_destroy(state: &mut ShojiWM, surface: &WlSurfac
 }
 
 /// The destination `supply_viewport_destination` invented for a surface, kept so the next
-/// commit can tell an invented value from one the client sent. It has to live in the pending
-/// state between commits -- smithay re-commits a synchronized child's pending from every
-/// parent commit without running the child's hooks -- but it must not outlive the condition
-/// it was invented for: a client that later sends a whole source and, believing its
-/// destination unset, no set_destination, would otherwise have that whole source squeezed
-/// into the sliver.
+/// commit can tell an invented value from one the client sent. The invented value is written
+/// into the pending state, which carries over from one commit to the next, but it must not
+/// outlive the condition it was invented for: a client that later sends a whole source and,
+/// believing its destination unset, no set_destination, would otherwise have that whole
+/// source squeezed into the sliver.
 #[derive(Default)]
 struct SuppliedViewportDestination(Mutex<Option<Size<i32, Logical>>>);
 
@@ -271,9 +270,9 @@ fn supply_viewport_destination(surface: &WlSurface) {
 /// `SurfaceView::from_states`, reached from `on_commit_buffer_handler` on the *current* state
 /// once the transaction has applied, so the only state guaranteed to match what it validates
 /// is the current state read at that same point. A hook on the pending state would run
-/// before queued transactions land (dmabuf fence blockers, synchronized subsurfaces), and a
-/// synchronized child's state is committed again from its parent's commit without the
-/// child's hooks running at all. Firefox's video layers are synchronized subsurfaces.
+/// before queued transactions land (dmabuf fence blockers, synchronized subsurfaces): a
+/// synchronized child's committed state is applied by its parent's commit, long after the
+/// child's own hooks ran. Firefox's video layers are synchronized subsurfaces.
 fn snap_committed_viewport_sources(surface: &WlSurface) {
     // The same traversal `on_commit_buffer_handler` is about to make.
     if is_sync_subsurface(surface) {

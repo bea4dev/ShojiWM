@@ -5841,12 +5841,9 @@ COMPOSITOR.window.composition = () => <ClientWindow />;
         // First press: the tile overflows right, so the key pans it into view
         // and focus must stay on the same window.
         let first = evaluator
-            .invoke_key_binding("tile-focus-right-quick", now)
+            .invoke_key_binding("tile-focus-right", now)
             .expect("first focus-right should evaluate");
-        assert!(
-            first.invoked,
-            "tile-focus-right-quick should be a known binding"
-        );
+        assert!(first.invoked, "tile-focus-right should be a known binding");
         assert!(
             !has_action(
                 &first.actions,
@@ -5869,7 +5866,7 @@ COMPOSITOR.window.composition = () => <ClientWindow />;
         // Second press: the tile's right edge is now flush with the viewport,
         // so focus advances to the neighbor.
         let second = evaluator
-            .invoke_key_binding("tile-focus-right-quick", now + 100)
+            .invoke_key_binding("tile-focus-right", now + 100)
             .expect("second focus-right should evaluate");
         assert!(
             has_action(
@@ -5923,8 +5920,9 @@ COMPOSITOR.window.composition = () => <ClientWindow />;
         // Focus sits on 0xc, centered by the maximized scrollToWindow branch.
         // Each left press must advance immediately: 0xc → 0xb → 0xa.
         let first = evaluator
-            .invoke_key_binding("tile-focus-left-quick", now)
+            .invoke_key_binding("tile-focus-left", now)
             .expect("first focus-left should evaluate");
+        assert!(first.invoked, "tile-focus-left should be a known binding");
         assert!(
             has_action(
                 &first.actions,
@@ -5936,7 +5934,7 @@ COMPOSITOR.window.composition = () => <ClientWindow />;
         );
 
         let second = evaluator
-            .invoke_key_binding("tile-focus-left-quick", now + 100)
+            .invoke_key_binding("tile-focus-left", now + 100)
             .expect("second focus-left should evaluate");
         assert!(
             has_action(
