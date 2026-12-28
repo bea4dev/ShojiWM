@@ -125,7 +125,12 @@ pub static WINDOW_STATE_SNAP_MONITOR: WindowStateKey<Option<String>> =
 
 pub const OPEN_CLOSE_ANIMATION_DURATION: f64 = 500.0;
 pub const INITIAL_TILEABILITY_SETTLE_DURATION: f64 = 1000.0;
-pub const WINDOW_MANAGEMENT_ANIMATION_DURATION: f64 = 300.0;
+/// Maximizing, restoring, snapping and leaving the tiles take as long as the
+/// tiles take to lay out, so a window goes into an arrangement and back out of
+/// it at the same pace.
+pub const WINDOW_MANAGEMENT_ANIMATION_DURATION: f64 = TILE_ANIMATION_DURATION;
+/// How long a new window's first focus stays pending.
+const PENDING_INITIAL_FOCUS_MS: f64 = 300.0;
 const UNMAXIMIZE_GRAB_ANIMATION_DURATION: f64 = 90.0;
 /// A restore and an activate closer together than this are one taskbar click.
 const RESTORE_ACTIVATE_GRACE_MS: f64 = 100.0;
@@ -2354,7 +2359,7 @@ impl HybridWindowManager {
         let token = wall_clock_ms();
         self.pending_initial_focus.insert(window, token);
         let handle = self.handle.clone();
-        set_timeout(WINDOW_MANAGEMENT_ANIMATION_DURATION, move || {
+        set_timeout(PENDING_INITIAL_FOCUS_MS, move || {
             if let Some(manager) = handle.upgrade() {
                 manager.with(|wm| {
                     if wm.pending_initial_focus.get(&window) == Some(&token) {

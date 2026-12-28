@@ -555,8 +555,16 @@ impl Workspace {
             if !get(window, &WINDOW_STATE_MAXIMIZED) {
                 continue;
             }
+            // Any layer surface opening or closing (a bar's popup, an OSD)
+            // lands here. Only a usable area that really moved changes the
+            // rect: one that is still the window's target would cut its
+            // maximize animation short.
+            let rect = self.maximized_root_rect(window);
+            if get(window, &WINDOW_STATE_RECT) == rect {
+                continue;
+            }
             stop_rect_animation(window, &WINDOW_STATE_RECT);
-            set(window, &WINDOW_STATE_RECT, self.maximized_root_rect(window));
+            set(window, &WINDOW_STATE_RECT, rect);
         }
     }
 

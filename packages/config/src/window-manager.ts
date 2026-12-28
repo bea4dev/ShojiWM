@@ -160,7 +160,6 @@ const WINDOW_MINIMIZE_ZOOM = 0.4;
  */
 export const WINDOW_ZOOM_OUT = animationVariable("window-zoom-out");
 const INITIAL_TILEABILITY_SETTLE_DURATION = seconds(1);
-const WINDOW_MANAGEMENT_ANIMATION_DURATION = WINDOW_DURATION;
 const UNMAXIMIZE_GRAB_ANIMATION_DURATION = 90;
 // See `lastRestoreAtMs`: a restore and an activate closer together than this
 // are one taskbar click, so the minimize-raise toggle must not fire.
@@ -181,6 +180,10 @@ const WINDOW_UNMINIMIZE_RECT_EASING = WINDOW_EASE_OVERSHOOT;
 const WINDOW_MINIMIZE_OPACITY_EASING = WINDOW_EASE;
 const WINDOW_UNMINIMIZE_OPACITY_EASING = WINDOW_EASE;
 export const TILE_ANIMATION_DURATION = seconds(0.5);
+// Maximizing, restoring, snapping and leaving the tiles take as long as the
+// tiles take to lay out, so a window goes into an arrangement and back out of
+// it at the same pace.
+const WINDOW_MANAGEMENT_ANIMATION_DURATION = TILE_ANIMATION_DURATION;
 const WORKSPACE_SWITCH_ANIMATION_DURATION = seconds(0.5);
 const WORKSPACE_GESTURE_FINGERS = 3;
 const WORKSPACE_GESTURE_AXIS_LOCK_PX = 8;
@@ -2467,7 +2470,7 @@ export class HybridWindowManager {
       if (this.pendingInitialFocusByWindowId.get(window.id) === token) {
         this.pendingInitialFocusByWindowId.delete(window.id);
       }
-    }, WINDOW_MANAGEMENT_ANIMATION_DURATION);
+    }, WINDOW_DURATION);
   }
 
   private shouldDeferFocusLayoutForInitialOpen(
@@ -4603,8 +4606,15 @@ export class Workspace {
       if (!window.state[WINDOW_STATE_MAXIMIZED]()) {
         continue;
       }
+      // Any layer surface opening or closing (a bar's popup, an OSD) lands
+      // here. Only a usable area that really moved changes the rect: one that
+      // is still the window's target would cut its maximize animation short.
+      const rect = this.maximizedRootRect(window);
+      if (managedRectEquals(window.state[WINDOW_STATE_RECT](), rect)) {
+        continue;
+      }
       stopRectAnimation(window, WINDOW_STATE_RECT);
-      window.state[WINDOW_STATE_RECT].set(this.maximizedRootRect(window));
+      window.state[WINDOW_STATE_RECT].set(rect);
     }
   }
 
