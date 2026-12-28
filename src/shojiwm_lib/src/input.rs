@@ -6,12 +6,14 @@ use smithay::{
             GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
             InputEvent, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
             PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
-            TabletToolAxisEvent, TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent,
-            TabletToolTipEvent, TabletToolTipState,
+            TabletToolButtonEvent, TabletToolCapabilities,
+            TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
+            TabletToolTipState,
         },
         session::Session,
     },
     desktop::{PopupManager, Window, WindowSurfaceType, find_popup_root_surface},
+    output::Output,
     input::{
         keyboard::{FilterResult, keysyms},
         pointer::{
@@ -24,7 +26,8 @@ use smithay::{
                 AxisFrame as TabletAxisFrame, ButtonEvent as TabletButtonEvent,
                 DownEvent as TabletDownEvent, MotionEvent as TabletMotionEvent,
                 ProximityInEvent as TabletProximityInEvent,
-                ProximityOutEvent as TabletProximityOutEvent, UpEvent as TabletUpEvent,
+                ProximityOutEvent as TabletProximityOutEvent, TabletToolHandle,
+                UpEvent as TabletUpEvent,
             },
         },
     },
@@ -57,6 +60,14 @@ use crate::{
     },
     state::{ShojiWM, TrackedDecorationInteractionTarget},
 };
+
+/// What a pen's stroke began on. It keeps both until the tip lifts, as a
+/// held mouse button keeps the pointer on its window.
+pub(crate) struct TabletStroke {
+    output: Option<Output>,
+    /// `None` over no client, and once the client lost the stroke.
+    surface: Option<(WlSurface, Point<f64, Logical>)>,
+}
 
 /// A `repeat` key binding whose key is held down.
 pub struct KeyBindingRepeat {
@@ -1047,6 +1058,7 @@ impl ShojiWM {
             held_keys,
         });
         info!(grab_id = update.id, "input grab started");
+        self.take_tablet_tools_from_clients();
 
         // Clients lose the pointer for the duration: hover states clear and
         // the cursor goes back to the default arrow.
@@ -1357,6 +1369,7 @@ impl ShojiWM {
                     tablet_seat.remove_tablet(&TabletDescriptor::from(&device));
                     if tablet_seat.count_tablets() == 0 {
                         tablet_seat.clear_tools();
+                        self.tablet_strokes.clear();
                     }
                 }
             }
@@ -2917,7 +2930,8 @@ impl ShojiWM {
 
     /// Maps the tablet's surface onto the output the pointer is on, so the pen
     /// never moves the pointer (and the focus following it) to another output.
-    fn tablet_tool_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
+    /// A stroke stays on the output it began on, wherever the mouse goes.
+    fn tablet_tool_location<I: InputBackend, E: TabletToolEvent<I>>(
         &self,
         event: &E,
     ) -> Option<Point<f64, Logical>> {
@@ -2926,12 +2940,21 @@ impl ShojiWM {
                 .outputs()
                 .filter_map(|output| self.space.output_geometry(output))
         };
-        // A pointer in a gap of the layout counts as on the nearest output.
-        let pointer = constrain_pointer_location_to_outputs(
-            self.seat.get_pointer()?.current_location(),
-            outputs(),
-        )?;
-        let output = outputs().find(|geometry| geometry.contains(pointer.to_i32_floor()))?;
+        let stroke_output = self
+            .tablet_strokes
+            .get(&event.tool())
+            .and_then(|stroke| self.space.output_geometry(stroke.output.as_ref()?));
+        let output = match stroke_output {
+            Some(output) => output,
+            None => {
+                // A pointer in a gap of the layout counts as on the nearest output.
+                let pointer = constrain_pointer_location_to_outputs(
+                    self.seat.get_pointer()?.current_location(),
+                    outputs(),
+                )?;
+                outputs().find(|geometry| geometry.contains(pointer.to_i32_floor()))?
+            }
+        };
         // The tablet's far edges map onto the first pixel past the output, which
         // may belong to its neighbour.
         constrain_pointer_location_to_outputs(
@@ -2941,21 +2964,50 @@ impl ShojiWM {
     }
 
     /// Moves the pointer (and therefore the compositor's cursor) to the tablet
-    /// tool position and returns the surface under it.
+    /// tool position.
     fn tablet_pointer_motion(
         &mut self,
+        tool: &TabletToolDescriptor,
         pos: Point<f64, Logical>,
         time_msec: u32,
         time_usec: u64,
-    ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        let serial = SERIAL_COUNTER.next_serial();
-        let pointer = self.seat.get_pointer()?;
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if self.active_pointer_lock_focus(&pointer).is_some() {
+            return;
+        }
         let previous_pos = pointer.current_location();
-        self.pointer_contents = self.pointer_contents_at(pos);
-        let under = self.pointer_contents.surface.clone();
+        if self.runtime_input_grab.is_some() {
+            self.input_grab_pointer_motion(previous_pos, pos, time_msec);
+            return;
+        }
+        let stroke = self.tablet_strokes.get(tool);
+        let drawing = stroke.is_some();
+        let stroke_surface = stroke.and_then(|stroke| stroke.surface.clone());
+        let serial = SERIAL_COUNTER.next_serial();
+        if self.session_lock_active && !drawing {
+            self.forward_locked_pointer_motion(pos, serial, time_msec);
+            return;
+        }
+        let mut contents = self.pointer_contents_at(pos);
+        if drawing {
+            contents.surface = stroke_surface
+                .filter(|(surface, _)| surface.is_alive())
+                .map(|stroke| match contents.surface {
+                    Some(under) if under.0 == stroke.0 => under,
+                    _ => stroke,
+                });
+            contents.layer = contents
+                .surface
+                .as_ref()
+                .and_then(|(surface, _)| self.layer_surface_for_hit_surface(surface));
+        }
+        self.pointer_contents = contents;
         pointer.motion(
             self,
-            under.clone(),
+            self.pointer_contents.surface.clone(),
             &MotionEvent {
                 location: pos,
                 serial,
@@ -2963,120 +3015,174 @@ impl ShojiWM {
             },
         );
         pointer.frame(self);
-        self.queue_pointer_move_dispatch(previous_pos, pos, time_msec);
-        self.update_pointer_regions(pos, Point::default(), time_msec);
-        self.update_decoration_hover_target(pos);
-        if !pointer.is_grabbed() {
-            self.update_decoration_cursor_icon(pos);
+        // A stroke that runs over another window must not hover it, and the
+        // config must not focus it.
+        if !drawing {
+            self.queue_pointer_move_dispatch(previous_pos, pos, time_msec);
+            self.update_pointer_regions(pos, Point::default(), time_msec);
+            self.update_decoration_hover_target(pos);
+            if !pointer.is_grabbed() {
+                self.update_decoration_cursor_icon(pos);
+            }
         }
         self.note_pointer_input_for_latency(time_usec);
         self.request_redraw_for_pointer_motion();
-        under
     }
 
+    /// Every axis the tool has, not only those that changed: a surface the pen
+    /// comes to in the middle of its way knows none of them.
     fn tablet_axis_frame<I: InputBackend, E: TabletToolEvent<I>>(event: &E) -> TabletAxisFrame {
+        let capabilities = event.tool().capabilities;
+        let has = |capability| capabilities.contains(capability);
         TabletAxisFrame {
-            pressure: event.pressure_has_changed().then(|| event.pressure()),
-            distance: event.distance_has_changed().then(|| event.distance()),
-            tilt: event.tilt_has_changed().then(|| event.tilt()),
-            rotation: event.rotation_has_changed().then(|| event.rotation()),
-            slider: event.slider_has_changed().then(|| event.slider_position()),
+            pressure: has(TabletToolCapabilities::PRESSURE).then(|| event.pressure()),
+            distance: has(TabletToolCapabilities::DISTANCE).then(|| event.distance()),
+            tilt: has(TabletToolCapabilities::TILT).then(|| event.tilt()),
+            rotation: has(TabletToolCapabilities::ROTATION).then(|| event.rotation()),
+            slider: has(TabletToolCapabilities::SLIDER).then(|| event.slider_position()),
+            // A movement, not a position.
             wheel: event
                 .wheel_has_changed()
                 .then(|| (event.wheel_delta(), event.wheel_delta_discrete())),
         }
     }
 
-    fn on_tablet_tool_proximity<I: InputBackend>(&mut self, event: &I::TabletToolProximityEvent) {
-        let Some(pos) = self.tablet_tool_location::<I, _>(event) else {
-            return;
-        };
+    /// The tool and the position and axes any of its events carries, up to the
+    /// `frame` the caller sends. `None` while there is no output to be on.
+    fn tablet_tool_moved<I: InputBackend, E: TabletToolEvent<I>>(
+        &mut self,
+        event: &E,
+    ) -> Option<TabletToolHandle<Self>> {
+        let location = self.tablet_tool_location::<I, _>(event)?;
         let time = event.time_msec();
-        let under = self.tablet_pointer_motion(pos, time, event.time());
-        let serial = SERIAL_COUNTER.next_serial();
-        let dh = self.display_handle.clone();
+        let descriptor = event.tool();
         let tablet_seat = self.seat.tablet_seat();
+        let tablet = tablet_seat.get_tablet(&TabletDescriptor::from(&event.device()))?;
+        let dh = self.display_handle.clone();
         let tool = tablet_seat
-            .get_tool(&event.tool())
-            .unwrap_or_else(|| tablet_seat.add_wp_tool(self, &dh, &event.tool()));
-        let Some(tablet) = tablet_seat.get_tablet(&TabletDescriptor::from(&event.device())) else {
-            return;
+            .get_tool(&descriptor)
+            .unwrap_or_else(|| tablet_seat.add_wp_tool(self, &dh, &descriptor));
+
+        self.tablet_pointer_motion(&descriptor, location, time, event.time());
+
+        // The rest of a stroke whose client lost it is nobody's.
+        let orphaned = self.tablet_strokes.get(&descriptor).is_some_and(|stroke| {
+            !tool.is_grabbed()
+                || stroke
+                    .surface
+                    .as_ref()
+                    .is_some_and(|(surface, _)| !surface.is_alive())
+        });
+        let under = if orphaned || self.runtime_input_grab.is_some() {
+            None
+        } else {
+            self.pointer_contents_at(location).surface
         };
+        let serial = SERIAL_COUNTER.next_serial();
+        let axes = Self::tablet_axis_frame::<I, _>(event);
+        if tool.current_tablet().is_some() {
+            tool.motion(
+                self,
+                under,
+                &TabletMotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            tool.axis(self, axes);
+        } else {
+            // Coming into range, or back when there was no output for it then.
+            tool.proximity_in(
+                self,
+                under,
+                tablet,
+                &TabletProximityInEvent {
+                    location,
+                    axis: Some(axes),
+                    serial,
+                    time,
+                },
+            );
+        }
+        Some(tool)
+    }
+
+    /// The tablet tool of `descriptor`, if it is in range.
+    fn tablet_tool_in_range(
+        &self,
+        descriptor: &TabletToolDescriptor,
+    ) -> Option<TabletToolHandle<Self>> {
+        self.seat
+            .tablet_seat()
+            .get_tool(descriptor)
+            .filter(|tool| tool.current_tablet().is_some())
+    }
+
+    fn on_tablet_tool_proximity<I: InputBackend>(&mut self, event: &I::TabletToolProximityEvent) {
+        let time = event.time_msec();
         match event.state() {
             ProximityState::In => {
-                let frame = Self::tablet_axis_frame::<I, _>(event);
-                tool.proximity_in(
-                    self,
-                    under,
-                    tablet,
-                    &TabletProximityInEvent {
-                        location: pos,
-                        axis: Some(frame),
-                        serial,
-                        time,
-                    },
-                );
+                if let Some(tool) = self.tablet_tool_moved::<I, _>(event) {
+                    tool.frame(self, time);
+                }
             }
             ProximityState::Out => {
-                tool.proximity_out(
-                    self,
-                    &TabletProximityOutEvent {
-                        serial,
-                        time,
-                    },
-                );
+                let descriptor = event.tool();
+                if let Some(tool) = self.tablet_tool_in_range(&descriptor) {
+                    let serial = SERIAL_COUNTER.next_serial();
+                    tool.proximity_out(self, &TabletProximityOutEvent { serial, time });
+                    tool.frame(self, time);
+                }
+                self.end_tablet_stroke(&descriptor, time);
             }
         }
-        tool.frame(self, time);
     }
 
     fn on_tablet_tool_axis<I: InputBackend>(&mut self, event: &I::TabletToolAxisEvent) {
-        let Some(pos) = self.tablet_tool_location::<I, _>(event) else {
-            return;
-        };
-        let time = event.time_msec();
-        let under = self.tablet_pointer_motion(pos, time, event.time());
-        let serial = SERIAL_COUNTER.next_serial();
-        let tablet_seat = self.seat.tablet_seat();
-        let Some(tool) = tablet_seat.get_tool(&event.tool()) else {
-            return;
-        };
-        tool.axis(self, Self::tablet_axis_frame::<I, _>(event));
-        tool.motion(
-            self,
-            under,
-            &TabletMotionEvent {
-                location: pos,
-                serial,
-                time,
-            },
-        );
-        tool.frame(self, time);
+        if let Some(tool) = self.tablet_tool_moved::<I, _>(event) {
+            tool.frame(self, event.time_msec());
+        }
     }
 
     fn on_tablet_tool_tip<I: InputBackend>(&mut self, event: &I::TabletToolTipEvent) {
         let time = event.time_msec();
+        let descriptor = event.tool();
+        // libinput sends no axis event for what else changed as the tip landed
+        // or lifted.
+        self.tablet_tool_moved::<I, _>(event);
+        let tool = self.tablet_tool_in_range(&descriptor);
         let serial = SERIAL_COUNTER.next_serial();
-        let tablet_seat = self.seat.tablet_seat();
-        let Some(tool) = tablet_seat.get_tool(&event.tool()) else {
-            return;
-        };
         match event.tip_state() {
             TabletToolTipState::Down => {
-                tool.down(self, &TabletDownEvent { serial, time });
+                let location = tool.as_ref().and_then(|tool| tool.current_location());
+                let surface = location.filter(|_| self.runtime_input_grab.is_none());
+                let surface =
+                    surface.and_then(|location| self.pointer_contents_at(location).surface);
+                let output = location.and_then(|location| self.output_at_point(location));
+                if let Some(tool) = &tool {
+                    tool.down(self, &TabletDownEvent { serial, time });
+                    tool.frame(self, time);
+                }
+                self.tablet_strokes
+                    .insert(descriptor, TabletStroke { output, surface });
             }
             TabletToolTipState::Up => {
-                tool.up(self, &TabletUpEvent { serial, time });
+                if let Some(tool) = &tool {
+                    tool.up(self, &TabletUpEvent { serial, time });
+                    // The up can hand the pen to the surface now under it.
+                    tool.axis(self, Self::tablet_axis_frame::<I, _>(event));
+                    tool.frame(self, time);
+                }
+                self.end_tablet_stroke(&descriptor, time);
             }
         }
-        tool.frame(self, time);
     }
 
     fn on_tablet_tool_button<I: InputBackend>(&mut self, event: &I::TabletToolButtonEvent) {
         let time = event.time_msec();
         let serial = SERIAL_COUNTER.next_serial();
-        let tablet_seat = self.seat.tablet_seat();
-        let Some(tool) = tablet_seat.get_tool(&event.tool()) else {
+        let Some(tool) = self.tablet_tool_in_range(&event.tool()) else {
             return;
         };
         tool.button(
@@ -3089,6 +3195,45 @@ impl ShojiWM {
             },
         );
         tool.frame(self, time);
+    }
+
+    /// The tip is off the tablet: the pointer goes to what is under it now.
+    fn end_tablet_stroke(&mut self, tool: &TabletToolDescriptor, time_msec: u32) {
+        if self.tablet_strokes.remove(tool).is_some() {
+            self.refresh_pointer_focus(time_msec);
+        }
+    }
+
+    /// Takes every pen from its client, ending the stroke it draws. The rest of
+    /// the stroke reaches no client.
+    pub(crate) fn take_tablet_tools_from_clients(&mut self) {
+        let time = self.input_grab_now_ms() as u32;
+        let tools: Vec<_> = self
+            .seat
+            .tablet_seat()
+            .with_tools(|tools| tools.values().cloned().collect());
+        for tool in tools {
+            let Some(location) = tool.current_location() else {
+                continue;
+            };
+            let serial = SERIAL_COUNTER.next_serial();
+            // Before the grab ends: its end goes back to what the last motion
+            // was over.
+            tool.motion(
+                self,
+                None,
+                &TabletMotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            tool.unset_grab(self, serial, time);
+            tool.frame(self, time);
+        }
+        for stroke in self.tablet_strokes.values_mut() {
+            stroke.surface = None;
+        }
     }
 
     pub(crate) fn apply_runtime_window_actions(&mut self, actions: Vec<RuntimeWindowAction>) {
@@ -4321,13 +4466,16 @@ impl ShojiWM {
             return;
         };
         // A data drag's grab takes the motion below and moves the drop target
-        // with it. Other grabs keep their focus.
+        // with it. Other grabs keep their focus, and so does a pen's stroke.
         let dragging = self
             .dnd
             .active
             .as_ref()
             .is_some_and(|drag| drag.device == crate::dnd::DragDevice::Pointer);
-        if (pointer.is_grabbed() && !dragging) || self.runtime_input_grab.is_some() {
+        if (pointer.is_grabbed() && !dragging)
+            || self.runtime_input_grab.is_some()
+            || !self.tablet_strokes.is_empty()
+        {
             return;
         }
         if self.active_pointer_lock_focus(&pointer).is_some() {

@@ -53,7 +53,12 @@ fn pen_in(session: &mut common::Session, x: f64, y: f64) -> (f64, f64) {
     session
         .state
         .process_input_event(InputEvent::<Tablet>::TabletToolProximity {
-            event: Pen { time: 1, x, y },
+            event: Pen {
+                time: 1,
+                x,
+                y,
+                ..Default::default()
+            },
         });
     pointer(session)
 }
@@ -62,7 +67,12 @@ fn pen_to(session: &mut common::Session, x: f64, y: f64) -> (f64, f64) {
     session
         .state
         .process_input_event(InputEvent::<Tablet>::TabletToolAxis {
-            event: Pen { time: 2, x, y },
+            event: Pen {
+                time: 2,
+                x,
+                y,
+                ..Default::default()
+            },
         });
     pointer(session)
 }

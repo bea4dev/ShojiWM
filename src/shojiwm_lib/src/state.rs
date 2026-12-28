@@ -614,6 +614,11 @@ pub struct ShojiWM {
     /// A binding whose key the keyboard filter left to the client, run right
     /// after.
     pub non_consuming_key_binding_id: Option<String>,
+    /// The strokes being drawn, by the tablet tool that draws them.
+    pub(crate) tablet_strokes: HashMap<
+        smithay::backend::input::TabletToolDescriptor,
+        crate::input::TabletStroke,
+    >,
     /// A pointer focus refresh waits in an idle callback.
     pub pointer_focus_refresh_queued: bool,
     /// A pointer constraint sync waits in an idle callback.
@@ -876,9 +881,13 @@ impl ShojiWM {
     }
 
     pub fn pointer_contents_at(&self, pos: Point<f64, Logical>) -> PointerContents {
-        let surface = self
-            .session_lock_surface_under(pos)
-            .or_else(|| self.surface_under(pos));
+        // Behind the lock there is nothing to hit, also on an output the locker
+        // has no surface for.
+        let surface = if self.session_lock_active {
+            self.session_lock_surface_under(pos)
+        } else {
+            self.surface_under(pos)
+        };
         let layer = surface
             .as_ref()
             .and_then(|(surface, _)| self.layer_surface_for_hit_surface(surface));
@@ -927,6 +936,9 @@ impl ShojiWM {
     /// updates the copy `lock_scene` keeps for the runtime threads (unlock
     /// overlay creation), which must never disagree with it.
     pub(crate) fn set_session_lock_active(&mut self, active: bool) {
+        if active {
+            self.take_tablet_tools_from_clients();
+        }
         self.session_lock_active = active;
         crate::backend::lock_scene::set_locked(active);
         // The releases of the keys down now go to the locker.
@@ -1826,7 +1838,7 @@ impl ShojiWM {
         RelativePointerManagerState::new::<Self>(&dh);
         PointerGesturesState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
-        // Graphics tablets (Wacom 等) を zwp_tablet_v2 でクライアントに公開する。
+        // Graphics tablets (Wacom and the like) reach clients through zwp_tablet_v2.
         // イベントの配送は input.rs の process_input_event_inner 側で行う。
         smithay::wayland::tablet_manager::TabletManagerState::new::<Self>(&dh);
 
@@ -2137,6 +2149,7 @@ impl ShojiWM {
             modifier_tap: Default::default(),
             pending_tap_binding_ids: Vec::new(),
             non_consuming_key_binding_id: None,
+            tablet_strokes: HashMap::new(),
             pointer_focus_refresh_queued: false,
             pointer_constraint_sync_queued: false,
             lid_closed: None,

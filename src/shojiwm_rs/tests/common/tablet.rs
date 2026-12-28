@@ -3,7 +3,7 @@
 use smithay::backend::input::{
     AbsolutePositionEvent, Device, DeviceCapability, Event, InputBackend, ProximityState,
     TabletToolAxisEvent, TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent,
-    TabletToolProximityEvent, TabletToolType, UnusedEvent,
+    TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState, TabletToolType, UnusedEvent,
 };
 
 #[derive(Debug)]
@@ -34,12 +34,21 @@ impl Device for TabletDevice {
     }
 }
 
-/// The pen at a position given as a fraction of the tablet's surface. As a
-/// proximity event it is the pen coming into range.
+/// The pen at a position given as a fraction of the tablet's surface. Like
+/// libinput, it names the axes that changed since its last event.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Pen {
     pub time: u64,
     pub x: f64,
     pub y: f64,
+    pub pressure: f64,
+    pub tilt: f64,
+    pub pressure_changed: bool,
+    pub tilt_changed: bool,
+    /// Of a proximity event: the pen goes out of range.
+    pub leaving: bool,
+    /// Of a tip event: the tip lands.
+    pub touching: bool,
 }
 
 impl Event<Tablet> for Pen {
@@ -76,7 +85,7 @@ impl TabletToolEvent<Tablet> for Pen {
             tool_type: TabletToolType::Pen,
             hardware_serial: 1,
             hardware_id_wacom: 0,
-            capabilities: TabletToolCapabilities::empty(),
+            capabilities: TabletToolCapabilities::PRESSURE | TabletToolCapabilities::TILT,
         }
     }
 
@@ -97,11 +106,11 @@ impl TabletToolEvent<Tablet> for Pen {
     }
 
     fn pressure(&self) -> f64 {
-        0.0
+        self.pressure
     }
 
     fn pressure_has_changed(&self) -> bool {
-        false
+        self.pressure_changed
     }
 
     fn slider_position(&self) -> f64 {
@@ -113,11 +122,11 @@ impl TabletToolEvent<Tablet> for Pen {
     }
 
     fn tilt_x(&self) -> f64 {
-        0.0
+        self.tilt
     }
 
     fn tilt_x_has_changed(&self) -> bool {
-        false
+        self.tilt_changed
     }
 
     fn tilt_y(&self) -> f64 {
@@ -153,7 +162,21 @@ impl TabletToolAxisEvent<Tablet> for Pen {}
 
 impl TabletToolProximityEvent<Tablet> for Pen {
     fn state(&self) -> ProximityState {
-        ProximityState::In
+        if self.leaving {
+            ProximityState::Out
+        } else {
+            ProximityState::In
+        }
+    }
+}
+
+impl TabletToolTipEvent<Tablet> for Pen {
+    fn tip_state(&self) -> TabletToolTipState {
+        if self.touching {
+            TabletToolTipState::Down
+        } else {
+            TabletToolTipState::Up
+        }
     }
 }
 
@@ -179,7 +202,7 @@ impl InputBackend for Tablet {
     type TouchFrameEvent = UnusedEvent;
     type TabletToolAxisEvent = Pen;
     type TabletToolProximityEvent = Pen;
-    type TabletToolTipEvent = UnusedEvent;
+    type TabletToolTipEvent = Pen;
     type TabletToolButtonEvent = UnusedEvent;
     type SwitchToggleEvent = UnusedEvent;
     type SpecialEvent = ();
