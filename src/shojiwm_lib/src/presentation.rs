@@ -20,7 +20,7 @@ use smithay::{
     },
     output::Output,
     reexports::wayland_server::{Client, Resource, backend::ClientId},
-    utils::{Monotonic, Time},
+    utils::{Logical, Monotonic, Rectangle, Time},
     wayland::{
         commit_timing::CommitTimerBarrierStateUserData,
         compositor::{CompositorHandler, SurfaceAttributes, SurfaceData},
@@ -76,8 +76,23 @@ fn stable_primary_output_for_window(
     window: &Window,
     visible_outputs: Option<&[String]>,
 ) -> Option<Output> {
-    let rect = space.element_bbox(window)?;
+    primary_output_for_rect(
+        space,
+        space.element_bbox(window)?,
+        visible_outputs,
+        window_primary_output(window).as_ref(),
+    )
+}
 
+/// The output a window covering `rect` is shown on, the one whose scale its client is told:
+/// the one it overlaps most among its `visibleOutputs`, keeping `current` while it is nearly
+/// as good. Also what a window is told before its first buffer, from the rect it opens at.
+pub(crate) fn primary_output_for_rect(
+    space: &Space<Window>,
+    rect: Rectangle<i32, Logical>,
+    visible_outputs: Option<&[String]>,
+    current: Option<&Output>,
+) -> Option<Output> {
     // Filter candidate outputs by `visibleOutputs` when the window declared
     // one. Workspace horizontal scroll positions tile windows far outside the
     // visible viewport — and that scrolled-out bbox happily intersects an
@@ -130,7 +145,7 @@ fn stable_primary_output_for_window(
         return candidate_outputs.first().map(|output| (*output).clone());
     }
 
-    stable_primary_output(&overlaps, window_primary_output(window).as_ref())
+    stable_primary_output(&overlaps, current)
 }
 
 fn window_primary_output(window: &Window) -> Option<Output> {

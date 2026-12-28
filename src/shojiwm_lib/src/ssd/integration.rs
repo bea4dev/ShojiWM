@@ -1001,6 +1001,13 @@ pub struct CachedDecorationBuffer {
     pub paint: super::paint::PaintItem,
 }
 
+/// Where the config opens a window, worked out before its first configure.
+pub(crate) struct InitialManagedPlacement {
+    pub client_rect: LogicalRect,
+    /// The config's `visibleOutputs`: the window is only shown on these.
+    pub visible_outputs: Option<Vec<String>>,
+}
+
 impl ShojiWM {
     fn decoration_layout_scale_for_window(&self, window: &Window) -> f64 {
         let visible_outputs = self.visible_outputs_for_window(window);
@@ -1009,10 +1016,6 @@ impl ShojiWM {
             .get(window)
             .map(|decoration| decoration.layout.root.rect);
         self.layout_scale_for_rect_with_visible(rect, visible_outputs.as_deref())
-    }
-
-    fn decoration_layout_scale_for_rect(&self, rect: LogicalRect) -> f64 {
-        self.layout_scale_for_rect_with_visible(Some(rect), None)
     }
 
     fn decoration_raster_scale_for_window(&self, window: &Window) -> f64 {
@@ -1724,10 +1727,10 @@ impl ShojiWM {
         Ok(location)
     }
 
-    pub fn initial_managed_window_client_rect(
+    pub(crate) fn initial_managed_window_placement(
         &mut self,
         snapshot: &WaylandWindowSnapshot,
-    ) -> Result<Option<LogicalRect>, DecorationEvaluationError> {
+    ) -> Result<Option<InitialManagedPlacement>, DecorationEvaluationError> {
         self.sync_runtime_display_state();
         let now_ms = Duration::from(self.clock.now()).as_millis() as u64;
         // Initial configure needs the TS-managed rect before the window's first commit.
@@ -1774,8 +1777,15 @@ impl ShojiWM {
         }
 
         let tree = DecorationTree::new(evaluation.node);
-        let layout_scale = self.decoration_layout_scale_for_rect(desired_root);
-        managed_client_rect_for_root(&tree, desired_root, layout_scale).map(Some)
+        let layout_scale = self.layout_scale_for_rect_with_visible(
+            Some(desired_root),
+            managed.visible_outputs.as_deref(),
+        );
+        let client_rect = managed_client_rect_for_root(&tree, desired_root, layout_scale)?;
+        Ok(Some(InitialManagedPlacement {
+            client_rect,
+            visible_outputs: managed.visible_outputs,
+        }))
     }
 
     pub(crate) fn primary_output_name_for_window(&self, window: &Window) -> Option<String> {

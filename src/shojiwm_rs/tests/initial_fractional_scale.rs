@@ -28,6 +28,16 @@ fn setup() {
     });
 }
 
+/// Windows of the second screen's workspace open where it is scrolled to, off every screen.
+fn setup_scrolled_off() {
+    COMPOSITOR.window.composition(|_| {
+        ManagedWindow::new()
+            .rect(Rect::new(-3000.0, 100.0, 300.0, 200.0))
+            .visible_outputs(Some(vec!["TEST-2".to_owned()]))
+            .child(ClientWindow::new())
+    });
+}
+
 /// A 4K screen at 1.875 right of the session's TEST-1, at scale 1.
 fn add_fractional_output(session: &mut common::Session) {
     let output = Output::new(
@@ -56,8 +66,9 @@ fn add_fractional_output(session: &mut common::Session) {
     session.roundtrip();
 }
 
-#[test]
-fn a_window_gets_the_scale_of_the_screen_it_opens_on_before_its_first_buffer() {
+/// Opens a window the way a toolkit does (the scale object first, then the role, then the
+/// initial commit with no buffer) and returns every scale it was told, in 120ths.
+fn scales_told_before_the_first_buffer(setup: fn()) -> Vec<u32> {
     let mut session = common::Session::new(setup);
     add_fractional_output(&mut session);
     let qh = session.queue.handle();
@@ -66,8 +77,6 @@ fn a_window_gets_the_scale_of_the_screen_it_opens_on_before_its_first_buffer() {
     let scales: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 =
         session.bind("wp_fractional_scale_manager_v1", 1);
 
-    // As a toolkit does: the scale object first, then the role, then the
-    // initial commit with no buffer.
     let surface = compositor.create_surface(&qh, ());
     scales.get_fractional_scale(&surface, &qh, ());
     let xdg = shell.get_xdg_surface(&surface, &qh, ());
@@ -75,7 +84,24 @@ fn a_window_gets_the_scale_of_the_screen_it_opens_on_before_its_first_buffer() {
     surface.commit();
     session.roundtrip();
 
-    let told = SCALES.with(|scales| scales.borrow().clone());
+    SCALES.with(|scales| scales.borrow().clone())
+}
+
+#[test]
+fn a_window_gets_the_scale_of_the_screen_it_opens_on_before_its_first_buffer() {
+    let told = scales_told_before_the_first_buffer(setup);
+    assert_eq!(
+        told.last(),
+        Some(&225),
+        "the last scale before the first buffer is the 1.875 of TEST-2: {told:?}"
+    );
+}
+
+/// A window off every screen is still shown on its `visibleOutputs` once its workspace scrolls
+/// in, and every frame tells it that screen's scale: so does its first configure.
+#[test]
+fn a_window_opening_off_screen_gets_the_scale_of_its_visible_output() {
+    let told = scales_told_before_the_first_buffer(setup_scrolled_off);
     assert_eq!(
         told.last(),
         Some(&225),

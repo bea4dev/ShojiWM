@@ -41,7 +41,7 @@ pub(crate) use integration::paint_buffers_for_layout;
 pub use integration::{
     CachedDecorationBuffer, ContentClip, EffectEvaluationCacheEntry, WindowDecorationState,
 };
-pub(crate) use integration::{IconSource, StandaloneDecoration};
+pub(crate) use integration::{IconSource, InitialManagedPlacement, StandaloneDecoration};
 pub use interaction::DecorationInteractionSnapshot;
 pub use popup::{
     DecorationPart, PopupAlign, PopupCollision, PopupDismissHandlers, PopupDismissReason,

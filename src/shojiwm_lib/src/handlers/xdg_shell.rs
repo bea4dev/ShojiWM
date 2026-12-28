@@ -16,7 +16,7 @@ use smithay::{
             protocol::{wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Point, Rectangle, Serial, Size},
+    utils::{Rectangle, Serial, Size},
     wayland::{
         compositor::with_states,
         fractional_scale::with_fractional_scale,
@@ -31,7 +31,7 @@ use smithay::{
 
 use crate::{
     grabs::{move_grab::MoveSurfaceGrab, resize_grab::ResizeSurfaceGrab},
-    ssd::{WindowMoveSourceSnapshot, WindowResizeSourceSnapshot},
+    ssd::{InitialManagedPlacement, WindowMoveSourceSnapshot, WindowResizeSourceSnapshot},
     state::ShojiWM,
 };
 use tracing::{debug, info, warn};
@@ -713,23 +713,22 @@ pub fn handle_commit(state: &mut ShojiWM, surface: &WlSurface) {
             // initial buffer-less commit. Evaluate the TS layout here so the
             // very first configure already carries the final managed size.
             let snapshot = state.snapshot_window(&window);
-            let initial_managed_client_rect =
-                match state.initial_managed_window_client_rect(&snapshot) {
-                    Ok(rect) => rect,
-                    Err(error) => {
-                        warn!(
-                            window_id = snapshot.id,
-                            title = snapshot.title,
-                            app_id = snapshot.app_id,
-                            error = ?error,
-                            "failed to compute initial managed window rect"
-                        );
-                        None
-                    }
-                };
+            let initial_placement = match state.initial_managed_window_placement(&snapshot) {
+                Ok(placement) => placement,
+                Err(error) => {
+                    warn!(
+                        window_id = snapshot.id,
+                        title = snapshot.title,
+                        app_id = snapshot.app_id,
+                        error = ?error,
+                        "failed to compute initial managed window rect"
+                    );
+                    None
+                }
+            };
 
             let toplevel = window.toplevel().unwrap();
-            if let Some(client_rect) = initial_managed_client_rect {
+            if let Some(InitialManagedPlacement { client_rect, .. }) = &initial_placement {
                 toplevel.with_pending_state(|pending| {
                     pending.size = Some(Size::from((client_rect.width, client_rect.height)));
                 });
@@ -745,24 +744,20 @@ pub fn handle_commit(state: &mut ShojiWM, surface: &WlSurface) {
             // The scale of the screen the window opens on, with its first configure. The one
             // given when the client made its fractional-scale object was the focused window's
             // screen, or the first: a window opening on another screen drew its first frames at
-            // that scale, then shrank or grew.
-            let centre = initial_managed_client_rect.as_ref().map(|rect| {
-                Point::<i32, smithay::utils::Logical>::from((
-                    rect.x + rect.width / 2,
-                    rect.y + rect.height / 2,
-                ))
-            });
-            let opening_output = centre
-                .and_then(|centre| {
-                    state.space.outputs().find(|output| {
-                        state
-                            .space
-                            .output_geometry(output)
-                            .is_some_and(|geometry| geometry.contains(centre))
-                    })
-                })
-                .cloned()
-                .or_else(|| state.space.outputs_for_element(&window).first().cloned());
+            // that scale, then shrank or grew. Chosen the way every later frame chooses it, so
+            // the first one drawn does not switch it again.
+            let opening_output = match &initial_placement {
+                Some(placement) => crate::presentation::primary_output_for_rect(
+                    &state.space,
+                    Rectangle::new(
+                        (placement.client_rect.x, placement.client_rect.y).into(),
+                        (placement.client_rect.width, placement.client_rect.height).into(),
+                    ),
+                    placement.visible_outputs.as_deref(),
+                    None,
+                ),
+                None => state.space.outputs_for_element(&window).first().cloned(),
+            };
             if let Some(output) = opening_output {
                 let scale = output.current_scale().fractional_scale();
                 window.with_surfaces(|_, states| {
