@@ -35,6 +35,7 @@ thread_local! {
     static CLICKS: RefCell<Vec<Click>> = const { RefCell::new(Vec::new()) };
     /// The serial of the last press.
     static SERIAL: Cell<u32> = const { Cell::new(0) };
+    static GRAB: Cell<Option<InputGrab>> = const { Cell::new(None) };
     static GRABBED_MOTION: RefCell<usize> = const { RefCell::new(0) };
     static GRABBED_CLICKS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
     /// Where the config last heard the pointer is.
@@ -84,16 +85,15 @@ fn setup() {
     set_interval(1.0, || {});
     // The tests start an input grab with a pinch of the touchpad.
     COMPOSITOR.event.on_gesture_pinch(|_| {
-        COMPOSITOR.input.grab(
-            InputGrabOptions::new()
-                .on_pointer_motion(|_| {
-                    GRABBED_MOTION.with_borrow_mut(|motions| *motions += 1);
-                })
-                .on_pointer_button(|event| {
-                    let pressed = event.state == InputGrabStateSnapshot::Pressed;
-                    GRABBED_CLICKS.with_borrow_mut(|clicks| clicks.push(pressed));
-                }),
-        );
+        let options = InputGrabOptions::new()
+            .on_pointer_motion(|_| {
+                GRABBED_MOTION.with_borrow_mut(|motions| *motions += 1);
+            })
+            .on_pointer_button(|event| {
+                let pressed = event.state == InputGrabStateSnapshot::Pressed;
+                GRABBED_CLICKS.with_borrow_mut(|clicks| clicks.push(pressed));
+            });
+        GRAB.set(Some(COMPOSITOR.input.grab(options)));
     });
     COMPOSITOR.event.on_pointer_move(|event| {
         CONFIG_POINTER.set((event.position.x, event.position.y));
@@ -450,6 +450,28 @@ fn an_input_grab_takes_the_pen_from_the_windows() {
     assert_eq!(desk.pen_down(600.0, 100.0), []);
     assert_eq!(desk.pen_up(600.0, 100.0), []);
     assert_eq!(GRABBED_CLICKS.take(), [true, false]);
+    assert_eq!(CLICKS.take(), []);
+}
+
+#[test]
+fn an_input_grab_hears_no_release_of_another_grabs_press() {
+    let mut desk = Desk::new();
+    desk.start_input_grab();
+    desk.pen_in(100.0, 100.0, 0.0);
+    desk.pen_down(100.0, 100.0);
+    assert_eq!(GRABBED_CLICKS.take(), [true]);
+
+    GRAB.take().unwrap().release();
+    for _ in 0..200 {
+        desk.session.roundtrip();
+        if desk.session.state.runtime_input_grab.is_none() {
+            break;
+        }
+    }
+    assert!(desk.session.state.runtime_input_grab.is_none());
+    desk.start_input_grab();
+    desk.pen_up(100.0, 100.0);
+    assert_eq!(GRABBED_CLICKS.take(), [] as [bool; 0]);
     assert_eq!(CLICKS.take(), []);
 }
 

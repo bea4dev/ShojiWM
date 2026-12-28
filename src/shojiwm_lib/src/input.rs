@@ -2,18 +2,15 @@ use smithay::{
     backend::{
         input::{
             AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
-            GestureBeginEvent,
-            GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
-            InputEvent, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-            PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
-            TabletToolButtonEvent, TabletToolCapabilities,
-            TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
-            TabletToolTipState,
+            GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
+            InputBackend, InputEvent, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent,
+            PointerButtonEvent, PointerMotionEvent, ProximityState, Switch, SwitchState,
+            SwitchToggleEvent, TabletToolButtonEvent, TabletToolCapabilities, TabletToolDescriptor,
+            TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
         },
         session::Session,
     },
     desktop::{PopupManager, Window, WindowSurfaceType, find_popup_root_surface},
-    output::Output,
     input::{
         keyboard::{FilterResult, keysyms},
         pointer::{
@@ -31,6 +28,7 @@ use smithay::{
             },
         },
     },
+    output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
@@ -75,8 +73,8 @@ pub(crate) struct TabletStroke {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TipPress {
     Client,
-    /// The config, by its input grab.
-    Config,
+    /// The config, by its input grab of this id.
+    Config(u64),
 }
 
 const BTN_LEFT: u32 = 0x110;
@@ -3241,15 +3239,12 @@ impl ShojiWM {
         self.modifier_tap.interrupt();
         let pointer = self.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
-        if self.runtime_input_grab.is_none()
-            && !self.session_lock_active
-            && !pointer.is_grabbed()
-        {
+        if self.runtime_input_grab.is_none() && !self.session_lock_active && !pointer.is_grabbed() {
             self.focus_under_tablet_tip(pointer.current_location(), serial);
         }
-        if self.runtime_input_grab.is_some() {
+        if let Some(grab_id) = self.runtime_input_grab.as_ref().map(|grab| grab.id) {
             self.input_grab_pointer_button(BTN_LEFT, ButtonState::Pressed, time_msec);
-            return TipPress::Config;
+            return TipPress::Config(grab_id);
         }
         if self.session_lock_active {
             self.forward_locked_pointer_button(BTN_LEFT, ButtonState::Pressed, serial, time_msec);
@@ -3265,11 +3260,16 @@ impl ShojiWM {
                 let serial = SERIAL_COUNTER.next_serial();
                 self.tablet_tip_button(ButtonState::Released, serial, time_msec);
             }
-            // Without a grab the config was told that it ended.
-            TipPress::Config if self.runtime_input_grab.is_some() => {
-                self.input_grab_pointer_button(BTN_LEFT, ButtonState::Released, time_msec);
+            // A grab that has ended gets no release, nor does the one after it.
+            TipPress::Config(grab_id) => {
+                if self
+                    .runtime_input_grab
+                    .as_ref()
+                    .is_some_and(|grab| grab.id == grab_id)
+                {
+                    self.input_grab_pointer_button(BTN_LEFT, ButtonState::Released, time_msec);
+                }
             }
-            TipPress::Config => {}
         }
     }
 
