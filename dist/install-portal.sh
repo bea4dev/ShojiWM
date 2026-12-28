@@ -51,13 +51,8 @@ sudo install -Dm644 "$REPO_ROOT/dist/xdg-desktop-portal-shojiwm.service" \
     /usr/lib/systemd/user/xdg-desktop-portal-shojiwm.service
 
 echo ">> writing user portals.conf"
-mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
-cat > "$XDG_CONFIG_HOME/xdg-desktop-portal/shojiwm-portals.conf" <<'EOF'
-[preferred]
-default=gtk
-org.freedesktop.impl.portal.ScreenCast=shojiwm
-org.freedesktop.impl.portal.Screenshot=shojiwm
-EOF
+install -Dm644 "$REPO_ROOT/dist/shojiwm-portals.conf" \
+    "$XDG_CONFIG_HOME/xdg-desktop-portal/shojiwm-portals.conf"
 
 echo ">> reloading systemd + restarting xdg-desktop-portal"
 systemctl --user daemon-reload

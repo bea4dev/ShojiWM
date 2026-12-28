@@ -455,11 +455,14 @@ export const MAXIMIZED_WINDOW_PADDING = {
   left: 8,
 };
 
+/** The frame rect around a window's client, on `outputName` or the window's own output. */
+export type NaturalRootRect = (window: WaylandWindow, outputName?: string) => ManagedWindowRect;
+
 export class HybridWindowManager {
   private readonly workspaces = new Map<string, Workspace>();
   private readonly activeWorkspaceByMonitor = new Map<string, number>();
   private readonly windowStack = createWindowStack();
-  private readonly naturalRootRect: (rect: WaylandWindow) => ManagedWindowRect;
+  private readonly naturalRootRect: NaturalRootRect;
   // Tracks MRU focus time per window id so the dock can pick "the most recent
   // window of an app" deterministically. Updated by recordFocus().
   private readonly lastFocusedAt = new Map<string, number>();
@@ -534,7 +537,7 @@ export class HybridWindowManager {
   } | null = null;
 
   public constructor(
-    naturalRootRect: (rect: WaylandWindow) => ManagedWindowRect,
+    naturalRootRect: NaturalRootRect,
   ) {
     this.currentMonitor = "";
     this.naturalRootRect = naturalRootRect;
@@ -3643,9 +3646,7 @@ export class HybridWindowManager {
 export class Workspace {
   public index: number;
   private readonly windows: WaylandWindow[] = [];
-  private readonly naturalRootRect: (
-    window: WaylandWindow,
-  ) => ManagedWindowRect;
+  private readonly naturalRootRect: NaturalRootRect;
   private readonly maximizedRootRect: (
     window: WaylandWindow,
   ) => ManagedWindowRect;
@@ -3690,7 +3691,7 @@ export class Workspace {
   public constructor(
     index: number,
     monitor: string,
-    naturalRootRect: (window: WaylandWindow) => ManagedWindowRect,
+    naturalRootRect: NaturalRootRect,
     maximizedRootRect: (
       window: WaylandWindow,
       monitor: string,
@@ -5537,7 +5538,7 @@ export class Workspace {
   }
 
   private centeredFloatingRect(window: WaylandWindow): ManagedWindowRect {
-    const sizeRect = this.naturalRootRect(window);
+    const sizeRect = this.naturalRootRect(window, this.monitor);
     const area = this.floatingPlacementArea();
     if (!area) {
       return sizeRect;

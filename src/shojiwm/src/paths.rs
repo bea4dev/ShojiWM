@@ -40,10 +40,7 @@ pub fn decoration_runtime_paths(context: &LaunchContext) -> DecorationRuntimePat
                 .unwrap_or_else(|| default_config_path(true)),
         }
     } else {
-        let runtime_dir = context
-            .runtime_dir
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("/usr/lib/shojiwm"));
+        let runtime_dir = installed_runtime_dir(context.runtime_dir.as_deref());
         let config_path = context
             .config_path
             .clone()
@@ -56,6 +53,22 @@ pub fn decoration_runtime_paths(context: &LaunchContext) -> DecorationRuntimePat
             config_path,
         }
     }
+}
+
+/// Where an installed ShojiWM has the runtime's files.
+pub fn installed_runtime_dir(runtime_dir: Option<&Path>) -> PathBuf {
+    runtime_dir
+        .unwrap_or(Path::new("/usr/lib/shojiwm"))
+        .to_path_buf()
+}
+
+/// `~/.config/shojiwm`, where the user's config belongs.
+pub fn user_config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|home| home.join(".config")))
+        .map(|dir| dir.join("shojiwm"))
+        .filter(|dir| dir.is_absolute())
 }
 
 pub fn default_config_path(dev: bool) -> PathBuf {

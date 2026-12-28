@@ -34,14 +34,13 @@ let
   # It has a name of its own, so that `shoji_wm` in a terminal stays the plain program.
   niceWrapper = "shoji_wm-nice";
   niceSession = pkgs.runCommand "shojiwm-nice-session" { passthru.providedSessions = [ "shojiwm" ]; } ''
-    install -Dm755 ${../dist/shojiwm-session} "$out/bin/shojiwm-session"
+    install -Dm755 ${shojiPackage}/bin/shojiwm-session "$out/bin/shojiwm-session"
     substituteInPlace "$out/bin/shojiwm-session" \
-      --replace-fail "shoji_wm=/usr/bin/shoji_wm" "shoji_wm=${config.security.wrapperDir}/${niceWrapper}"
-    patchShebangs "$out/bin"
+      --replace-fail "${shojiPackage}/bin/shoji_wm" "${config.security.wrapperDir}/${niceWrapper}"
     install -Dm644 ${shojiPackage}/share/wayland-sessions/shojiwm.desktop \
       "$out/share/wayland-sessions/shojiwm.desktop"
     substituteInPlace "$out/share/wayland-sessions/shojiwm.desktop" \
-      --replace-fail "${shojiPackage}/bin/shoji_wm --tty" "$out/bin/shojiwm-session"
+      --replace-fail "${shojiPackage}/bin/shojiwm-session" "$out/bin/shojiwm-session"
   '';
 in
 {
@@ -86,9 +85,9 @@ in
       type = lib.types.bool;
       default = false;
       description = ''
-        Whether to initialize ShojiWM TypeScript config for selected users
-        during system activation. Existing src/index.tsx files are kept, while
-        the shoji_wm package symlink is refreshed on every activation.
+        Whether to create the ShojiWM config for selected users during system
+        activation. ShojiWM creates it on its first start too, so this is only
+        needed to have it earlier. An existing config is kept.
       '';
     };
 

@@ -1250,11 +1250,16 @@ interface LifecycleDisableSuccess {
   state: RuntimePersistedState;
 }
 
+/** A request without a snapshot named a window this runtime has no state for. */
+class UnknownWindowError extends Error {}
+
 interface RuntimeFailure {
   requestId: number;
   ok: false;
   kind?: RuntimeRequest["kind"];
   error: string;
+  /** Only this window is unknown here; the runtime itself is fine. */
+  unknownWindow?: boolean;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
 }
@@ -2674,6 +2679,7 @@ async function main(configPath: string, embeddedBridge: EmbeddedRuntimeBridge) {
           error instanceof Error
             ? (error.stack ?? error.message)
             : String(error),
+        unknownWindow: error instanceof UnknownWindowError,
         displayConfig: pendingDisplayConfigPayload(),
         workspaceConfig: pendingWorkspaceConfigPayload(),
       });
@@ -2704,7 +2710,9 @@ function evaluateCached(
   let entry = cacheByWindowId.get(windowId);
   if (!entry) {
     if (!snapshot) {
-      throw new Error(`missing cache entry for closing window ${windowId}`);
+      throw new UnknownWindowError(
+        `missing cache entry for closing window ${windowId}`,
+      );
     }
     if (snapshot.id !== windowId) {
       throw new Error(

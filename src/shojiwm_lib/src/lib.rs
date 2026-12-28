@@ -126,6 +126,18 @@ pub fn run(launcher: impl RuntimeLauncher + 'static) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    if args.init_config {
+        return match launcher.init_config(&args) {
+            Ok(message) => {
+                println!("{message}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(command) = args.control_command.clone() {
         return match control_socket::send(command) {
             Ok(()) => ExitCode::SUCCESS,

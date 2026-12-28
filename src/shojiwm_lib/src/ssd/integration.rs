@@ -4339,12 +4339,32 @@ impl ShojiWM {
                     let previous_icon_buffers = closing.decoration.icon_buffers.clone();
                     let mut evaluation = {
                         timescope::scope!("ssd closing runtime evaluate");
-                        self.config_runtime.evaluate_cached_window(
+                        match self.config_runtime.evaluate_cached_window(
                             &window_id,
                             None,
                             now_ms,
                             force_full_cached_reevaluation,
-                        )?
+                        ) {
+                            Ok(evaluation) => evaluation,
+                            // The window is on its way out: end its animation here rather than
+                            // fail the frame for every other window until the watchdog does.
+                            Err(error) => {
+                                warn!(
+                                    window_id,
+                                    ?error,
+                                    "failed to evaluate a closing window; ending its close animation"
+                                );
+                                pending_finalize_close_damage
+                                    .push((window_id.clone(), previous_root));
+                                pending_window_actions.push(crate::ssd::RuntimeWindowAction {
+                                    window_id,
+                                    action: crate::ssd::WaylandWindowAction::FinalizeClose,
+                                    animation: None,
+                                    channel: None,
+                                });
+                                continue;
+                            }
+                        }
                     };
                     pre_advance_actions.extend(std::mem::take(&mut evaluation.actions));
                     if evaluation.managed_window_only {

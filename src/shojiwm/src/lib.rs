@@ -7,14 +7,16 @@
 mod embedded_runtime;
 pub mod evaluator;
 pub mod paths;
+pub mod user_config;
 
-use tracing::warn;
+use tracing::{info, warn};
 
 use shojiwm_lib::{
     runtime_api::{
         ConfigRuntime, DecorationRequest, EffectRequest, GpuRequest, InputRequest, LaunchContext,
         RuntimeError, RuntimeEvent, RuntimeLauncher, RuntimeReply, RuntimeRequest, WindowRequest,
-        WorkspaceRequest, cli::ArgSpec,
+        WorkspaceRequest,
+        cli::{ArgSpec, CommonArgs},
     },
     ssd::{DecorationEvaluator, WindowDecorationDecisionSnapshot},
 };
@@ -45,13 +47,51 @@ impl RuntimeLauncher for TypeScriptLauncher {
         EXTRA_ARGS
     }
 
+    fn init_config(&self, args: &CommonArgs) -> Result<String, Box<dyn std::error::Error>> {
+        let dir = paths::user_config_dir().ok_or("HOME is not set")?;
+        let runtime_dir = paths::installed_runtime_dir(args.runtime_dir.as_deref());
+        let created = user_config::create_if_missing(&dir, &runtime_dir)?;
+        user_config::update_editor_support(&dir, &runtime_dir)?;
+        Ok(if created {
+            format!("created the ShojiWM config at {}", dir.display())
+        } else {
+            format!("keeping the ShojiWM config at {}", dir.display())
+        })
+    }
+
     fn launch(&self, context: LaunchContext) -> Box<dyn ConfigRuntime> {
+        prepare_user_config(&context);
         let paths = paths::decoration_runtime_paths(&context);
         let evaluator =
             EmbeddedDecorationEvaluator::for_paths(paths.script_path, paths.config_path)
                 .with_working_dir(paths.working_dir)
                 .with_host(context.host);
         Box::new(TypeScriptRuntime { evaluator })
+    }
+}
+
+/// On the first start there is no config yet: begin with the default one. A failure is only
+/// logged; ShojiWM then reports the config it could not load.
+fn prepare_user_config(context: &LaunchContext) {
+    let Some(dir) = paths::user_config_dir() else {
+        return;
+    };
+    // Not for `--dev`, `--config` or the directory of early versions.
+    if context.dev || context.config_path != Some(dir.join(user_config::ENTRY)) {
+        return;
+    }
+    let runtime_dir = paths::installed_runtime_dir(context.runtime_dir.as_deref());
+    match user_config::create_if_missing(&dir, &runtime_dir) {
+        Ok(true) => info!(dir = %dir.display(), "created the default config"),
+        Ok(false) => {}
+        Err(error) => {
+            warn!(dir = %dir.display(), %error, "failed to create the default config");
+            return;
+        }
+    }
+    // A config managed by another tool may be read-only, and works without these.
+    if let Err(error) = user_config::update_editor_support(&dir, &runtime_dir) {
+        info!(dir = %dir.display(), %error, "did not update the config's files for editors");
     }
 }
 

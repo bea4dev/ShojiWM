@@ -36,6 +36,8 @@ pub struct CommonArgs {
     pub extra: BTreeMap<String, String>,
     pub help: bool,
     pub version: bool,
+    /// `--init-config`: create the user's config and exit.
+    pub init_config: bool,
     /// `-q/--quit` or `-r/--reload`: tell the running compositor to do that
     /// instead of starting one.
     pub control_command: Option<crate::control_socket::Command>,
@@ -109,6 +111,7 @@ impl CommonArgs {
             extra,
             help: flag("--help") || flag("-h"),
             version: flag("--version") || flag("-V"),
+            init_config: flag("--init-config"),
             control_command: if flag("--quit") || flag("-q") {
                 Some(crate::control_socket::Command::Quit)
             } else if flag("--reload") || flag("-r") {
@@ -146,6 +149,10 @@ const COMMON_HELP: &[(&str, &str)] = &[
         "Directory with the config runtime's files [SHOJI_RUNTIME_DIR]",
     ),
     ("--dev", "Run from a source checkout"),
+    (
+        "--init-config",
+        "Create the config if there is none, and exit (starting does it too)",
+    ),
     ("--log-off", "Disable the session log [SHOJI_LOG=off]"),
     (
         "--no-log-rotate",
@@ -306,6 +313,7 @@ mod tests {
         let parsed = CommonArgs::parse(
             &args(&[
                 "--tty",
+                "--init-config",
                 "--tty-output=DP-1, eDP-1",
                 "--config",
                 "/tmp/index.tsx",
@@ -314,6 +322,7 @@ mod tests {
             EXTRA,
         );
         assert!(parsed.tty);
+        assert!(parsed.init_config);
         assert_eq!(parsed.tty_outputs, ["DP-1", "eDP-1"]);
         assert_eq!(parsed.config_path, Some(PathBuf::from("/tmp/index.tsx")));
         assert_eq!(

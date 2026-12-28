@@ -1,6 +1,6 @@
 # ShojiWM の既定の設定（MD3E）
 
-[ShojiWM](https://github.com/bea4dev/ShojiWM) の既定の設定です。インストールすると `~/.config/shojiwm` に置かれます。シェルの [shoji-bar-4](https://github.com/bea4dev/shoji-bar-4) と組み合わせて、Material 3 Expressive のデスクトップにします。
+[ShojiWM](https://github.com/bea4dev/ShojiWM) の既定の設定です。初めて起動すると `~/.config/shojiwm` に置かれます。シェルの [shoji-bar-4](https://github.com/bea4dev/shoji-bar-4) と組み合わせて、Material 3 Expressive のデスクトップにします。
 
 ウィンドウの管理（タイル、ワークスペース、ジェスチャー、スナップ、Super+Tab）は、以前の既定の設定と同じです。違うのは見た目と動きです。
 
@@ -48,7 +48,7 @@
 
 ## shoji-bar-4 との連携
 
-- **シェル**：ShojiWM が `~/.config/shoji-bar-4/target/release/shoji-bar-4` を起動します。
+- **シェル**：ShojiWM が `~/.config/shoji-bar-4/target/release/shoji-bar-4` を起動します。なければ `PATH` にある `shoji-bar-4` を使います。
 - **色**：shoji-bar-4 が、IPC のソケット（`$XDG_RUNTIME_DIR/shojiwm-$WAYLAND_DISPLAY.sock`）にスキームを `theme.set` で送ります。
   - 送るのは、起動したとき、つながり直したとき（設定のリロードを含む）、スキームが変わったときです。
   - クイック設定で色やライト／ダークを変えると、ウィンドウの枠も一緒に変わります。

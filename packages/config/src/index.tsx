@@ -391,10 +391,12 @@ COMPOSITOR.process.once("fcitx5", {
   runPolicy: "once-per-session",
 });
 
-// The session's shell: shoji-bar-4 (~/.config/shoji-bar-4), the bar, dock,
-// panels, launcher, notifications and wallpaper, in the same Material 3
-// Expressive style. It sends its color scheme here (`theme.set`).
-const SHELL = "~/.config/shoji-bar-4/target/release/shoji-bar-4";
+// The session's shell: shoji-bar-4, the bar, dock, panels, launcher,
+// notifications and wallpaper, in the same Material 3 Expressive style. It
+// sends its color scheme here (`theme.set`). Your own build in
+// ~/.config/shoji-bar-4 goes first, then an installed one (PATH).
+const SHELL =
+  '"$(command -v ~/.config/shoji-bar-4/target/release/shoji-bar-4 || echo shoji-bar-4)"';
 COMPOSITOR.process.once("shell", {
   command: `exec ${SHELL}`,
   runPolicy: "once-per-session",

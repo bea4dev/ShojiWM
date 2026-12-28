@@ -117,6 +117,12 @@ pub trait RuntimeLauncher {
         &[]
     }
 
+    /// `--init-config`: create the user's config where there is none, without
+    /// starting. Returns what to tell the user.
+    fn init_config(&self, _args: &cli::CommonArgs) -> Result<String, Box<dyn std::error::Error>> {
+        Err("this ShojiWM has its config built in".into())
+    }
+
     /// Construct the runtime. Must not block on loading the config; that
     /// happens in [`ConfigRuntime::preload`].
     fn launch(&self, context: LaunchContext) -> Box<dyn ConfigRuntime>;

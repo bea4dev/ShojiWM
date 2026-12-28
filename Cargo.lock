@@ -5136,7 +5136,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shoji_wm"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "deno_core",
  "icu_calendar",
@@ -5155,7 +5155,7 @@ dependencies = [
 
 [[package]]
 name = "shojiwm_lib"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bitflags 2.11.0",
  "bumpalo",
@@ -5196,7 +5196,7 @@ dependencies = [
 
 [[package]]
 name = "shojiwm_rs"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde_json",
  "shojiwm_lib",
@@ -8359,7 +8359,7 @@ checksum = "bec9e4a500ca8864c5b47b8b482a73d62e4237670e5b5f1d6b9e3cae50f28f2b"
 
 [[package]]
 name = "xdg-desktop-portal-shojiwm"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "drm-fourcc",
  "futures-util",
