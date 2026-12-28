@@ -5,17 +5,21 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use common::{
     mouse::{Absolute, Mouse, PinchBegin},
     tablet::{Pen, Tablet, TabletDevice},
 };
+use shojiwm_lib::runtime_input_grab::InputGrabStateSnapshot;
 use shojiwm_rs::prelude::*;
 use smithay::{backend::input::InputEvent, output::Output, reexports::wayland_server::Resource};
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, event_created_child,
-    protocol::{wl_pointer, wl_seat, wl_surface},
+    Connection, Dispatch, Proxy, QueueHandle, WEnum, event_created_child,
+    protocol::{
+        wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_pointer, wl_seat,
+        wl_surface,
+    },
 };
 use wayland_protocols::wp::{
     pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1},
@@ -27,7 +31,14 @@ use wayland_protocols::wp::{
 
 thread_local! {
     static EVENTS: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    /// The left button's presses and releases, and the drag's targets.
+    static CLICKS: RefCell<Vec<Click>> = const { RefCell::new(Vec::new()) };
+    /// The serial of the last press.
+    static SERIAL: Cell<u32> = const { Cell::new(0) };
     static GRABBED_MOTION: RefCell<usize> = const { RefCell::new(0) };
+    static GRABBED_CLICKS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    /// Where the config last heard the pointer is.
+    static CONFIG_POINTER: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +52,14 @@ enum Seen {
     Tilt(f64),
     Down,
     Up,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Click {
+    Press,
+    Release,
+    DragEnter(u32),
+    Drop,
 }
 
 /// Window `a` covers the left half of TEST-1 and `b` the right half. The
@@ -65,16 +84,25 @@ fn setup() {
     set_interval(1.0, || {});
     // The tests start an input grab with a pinch of the touchpad.
     COMPOSITOR.event.on_gesture_pinch(|_| {
-        COMPOSITOR
-            .input
-            .grab(InputGrabOptions::new().on_pointer_motion(|_| {
-                GRABBED_MOTION.with_borrow_mut(|motions| *motions += 1);
-            }));
+        COMPOSITOR.input.grab(
+            InputGrabOptions::new()
+                .on_pointer_motion(|_| {
+                    GRABBED_MOTION.with_borrow_mut(|motions| *motions += 1);
+                })
+                .on_pointer_button(|event| {
+                    let pressed = event.state == InputGrabStateSnapshot::Pressed;
+                    GRABBED_CLICKS.with_borrow_mut(|clicks| clicks.push(pressed));
+                }),
+        );
+    });
+    COMPOSITOR.event.on_pointer_move(|event| {
+        CONFIG_POINTER.set((event.position.x, event.position.y));
     });
 }
 
 struct Desk {
     session: common::Session,
+    seat: wl_seat::WlSeat,
     a: wl_surface::WlSurface,
     b: wl_surface::WlSurface,
     /// The pen's last report.
@@ -92,6 +120,7 @@ impl Desk {
         let tablets: zwp_tablet_manager_v2::ZwpTabletManagerV2 =
             session.bind("zwp_tablet_manager_v2", 1);
         tablets.get_tablet_seat(&seat, &qh, ());
+        seat.get_pointer(&qh, ());
         session
             .state
             .process_input_event(InputEvent::<Tablet>::DeviceAdded {
@@ -100,6 +129,7 @@ impl Desk {
         session.roundtrip();
         let mut desk = Self {
             session,
+            seat,
             a,
             b,
             pen: Pen::default(),
@@ -206,7 +236,17 @@ impl Desk {
     /// The protocol id of the surface the pointer is on.
     fn pointer_focus(&self) -> Option<u32> {
         let pointer = self.session.state.seat.get_pointer().unwrap();
-        pointer.current_focus().map(|focus| focus.id().protocol_id())
+        pointer
+            .current_focus()
+            .map(|focus| focus.id().protocol_id())
+    }
+
+    /// The protocol id of the surface with the keyboard.
+    fn keyboard_focus(&self) -> Option<u32> {
+        let keyboard = self.session.state.seat.get_keyboard().unwrap();
+        keyboard
+            .current_focus()
+            .map(|focus| focus.id().protocol_id())
     }
 
     fn unplug_outputs(&mut self) -> Vec<Output> {
@@ -293,6 +333,62 @@ fn a_stroke_stays_on_its_output_when_the_mouse_moves_away() {
 }
 
 #[test]
+fn a_tap_is_a_click() {
+    let mut desk = Desk::new();
+    for (x, window) in [(100.0, desk.a.clone()), (600.0, desk.b.clone())] {
+        desk.pen_in(x, 100.0, 0.0);
+        desk.pen_down(x, 100.0);
+        assert_eq!(CLICKS.take(), [Click::Press]);
+        assert_eq!(desk.keyboard_focus(), Some(id(&window)));
+        desk.pen_up(x, 100.0);
+        assert_eq!(CLICKS.take(), [Click::Release]);
+        desk.pen_out();
+    }
+}
+
+#[test]
+fn the_config_hears_where_the_pen_is_but_not_where_a_stroke_goes() {
+    let mut desk = Desk::new();
+    let settle = |desk: &mut Desk| {
+        // The config hears of motion at most once a frame.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        desk.session.roundtrip();
+        CONFIG_POINTER.get()
+    };
+    desk.pen_in(100.0, 100.0, 0.0);
+    desk.pen_to(200.0, 100.0);
+    assert_eq!(settle(&mut desk), (200.0, 100.0));
+
+    desk.pen_down(200.0, 100.0);
+    desk.pen_to(600.0, 100.0);
+    assert_eq!(settle(&mut desk), (200.0, 100.0));
+    desk.pen_up(600.0, 100.0);
+    desk.pen_to(610.0, 100.0);
+    assert_eq!(settle(&mut desk), (610.0, 100.0));
+}
+
+#[test]
+fn a_drag_with_the_pen_drops_on_the_window_under_it() {
+    let mut desk = Desk::new();
+    let qh = desk.session.queue.handle();
+    let devices: wl_data_device_manager::WlDataDeviceManager =
+        desk.session.bind("wl_data_device_manager", 1);
+    let device = devices.get_data_device(&desk.seat, &qh, ());
+    desk.pen_in(100.0, 100.0, 0.0);
+    desk.pen_down(100.0, 100.0);
+
+    let source = devices.create_data_source(&qh, ());
+    source.offer("text/plain".into());
+    device.start_drag(Some(&source), &desk.a, None, SERIAL.get());
+    desk.session.roundtrip();
+    desk.pen_to(110.0, 100.0);
+    desk.pen_to(600.0, 100.0);
+    assert_eq!(CLICKS.take().last(), Some(&Click::DragEnter(id(&desk.b))));
+    desk.pen_up(600.0, 100.0);
+    assert!(CLICKS.take().contains(&Click::Drop));
+}
+
+#[test]
 fn a_window_that_closes_does_not_hand_its_stroke_on() {
     let mut desk = Desk::new();
     desk.pen_in(100.0, 100.0, 0.0);
@@ -317,6 +413,7 @@ fn a_lock_ends_the_stroke_and_hides_the_windows() {
     let _lock = desk.session.lock_session();
     let seen = desk.seen();
     assert!(seen.ends_with(&[Seen::Up, Seen::Leave]), "{seen:?}");
+    assert_eq!(CLICKS.take(), [Click::Press, Click::Release]);
 
     assert_eq!(desk.pen_to(110.0, 100.0), []);
     assert_eq!(desk.pointer_focus(), None);
@@ -327,6 +424,7 @@ fn a_lock_ends_the_stroke_and_hides_the_windows() {
     assert_eq!(desk.pen_in(110.0, 100.0, 0.0), []);
     desk.mouse_to(120.0, 100.0);
     assert_eq!(desk.pointer_focus(), None);
+    assert_eq!(CLICKS.take(), []);
 }
 
 #[test]
@@ -339,13 +437,20 @@ fn an_input_grab_takes_the_pen_from_the_windows() {
     let seen = desk.seen();
     assert!(seen.ends_with(&[Seen::Up, Seen::Leave]), "{seen:?}");
 
+    assert_eq!(CLICKS.take(), [Click::Press, Click::Release]);
+
     let motions = GRABBED_MOTION.take();
     assert_eq!(desk.pen_to(600.0, 100.0), []);
     assert_eq!(desk.pointer(), (600.0, 100.0));
     assert_eq!(desk.pointer_focus(), None);
     assert!(GRABBED_MOTION.take() > motions, "the config missed the pen");
     assert_eq!(desk.pen_up(600.0, 100.0), []);
+    // The config saw no press of the first stroke, and gets the next whole.
+    assert_eq!(GRABBED_CLICKS.take(), [] as [bool; 0]);
     assert_eq!(desk.pen_down(600.0, 100.0), []);
+    assert_eq!(desk.pen_up(600.0, 100.0), []);
+    assert_eq!(GRABBED_CLICKS.take(), [true, false]);
+    assert_eq!(CLICKS.take(), []);
 }
 
 #[test]
@@ -441,6 +546,58 @@ impl Dispatch<zwp_tablet_seat_v2::ZwpTabletSeatV2, ()> for common::Client {
     ]);
 }
 
+impl Dispatch<wl_pointer::WlPointer, ()> for common::Client {
+    fn event(
+        _: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Button {
+            serial,
+            button: 0x110,
+            state,
+            ..
+        } = event
+        {
+            let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+            if pressed {
+                SERIAL.set(serial);
+            }
+            let click = if pressed {
+                Click::Press
+            } else {
+                Click::Release
+            };
+            CLICKS.with_borrow_mut(|clicks| clicks.push(click));
+        }
+    }
+}
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for common::Client {
+    fn event(
+        _: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let click = match event {
+            wl_data_device::Event::Enter { surface, .. } => Click::DragEnter(id(&surface)),
+            wl_data_device::Event::Drop => Click::Drop,
+            _ => return,
+        };
+        CLICKS.with_borrow_mut(|clicks| clicks.push(click));
+    }
+
+    event_created_child!(common::Client, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+    ]);
+}
+
 macro_rules! ignore_events {
     ($($proxy:ty),*) => {$(
         impl Dispatch<$proxy, ()> for common::Client {
@@ -450,7 +607,9 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
-    wl_pointer::WlPointer,
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_offer::WlDataOffer,
+    wl_data_source::WlDataSource,
     zwp_locked_pointer_v1::ZwpLockedPointerV1,
     zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
     zwp_tablet_manager_v2::ZwpTabletManagerV2,

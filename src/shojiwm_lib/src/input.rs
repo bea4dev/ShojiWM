@@ -67,7 +67,19 @@ pub(crate) struct TabletStroke {
     output: Option<Output>,
     /// `None` over no client, and once the client lost the stroke.
     surface: Option<(WlSurface, Point<f64, Logical>)>,
+    /// Who was told that the left button is down, and waits for its release.
+    press: Option<TipPress>,
 }
+
+/// Who the tip's left button went to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TipPress {
+    Client,
+    /// The config, by its input grab.
+    Config,
+}
+
+const BTN_LEFT: u32 = 0x110;
 
 /// A `repeat` key binding whose key is held down.
 pub struct KeyBindingRepeat {
@@ -1332,12 +1344,18 @@ impl ShojiWM {
             event,
             InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
         );
+        let tablet_motion = matches!(event, InputEvent::TabletToolAxis { .. });
+        let tablet = tablet_motion
+            || matches!(
+                event,
+                InputEvent::TabletToolProximity { .. } | InputEvent::TabletToolTip { .. }
+            );
         // The config must not see this event before the motion that led up to it.
-        if !pointer_motion {
+        if !pointer_motion && !tablet_motion {
             self.flush_pointer_dispatch();
         }
         self.process_input_event_inner(event);
-        if pointer_motion {
+        if pointer_motion || tablet {
             self.pump_pointer_dispatch();
         }
         self.user_input_in_flight = previous;
@@ -1369,7 +1387,11 @@ impl ShojiWM {
                     tablet_seat.remove_tablet(&TabletDescriptor::from(&device));
                     if tablet_seat.count_tablets() == 0 {
                         tablet_seat.clear_tools();
-                        self.tablet_strokes.clear();
+                        let tools: Vec<_> = self.tablet_strokes.keys().cloned().collect();
+                        let time = self.input_grab_now_ms() as u32;
+                        for tool in tools {
+                            self.end_tablet_stroke(&tool, time);
+                        }
                     }
                 }
             }
@@ -2983,7 +3005,12 @@ impl ShojiWM {
             self.input_grab_pointer_motion(previous_pos, pos, time_msec);
             return;
         }
-        let stroke = self.tablet_strokes.get(tool);
+        // The tip's click can start a drag or a move, whose grab wants what is
+        // under the pointer, as with a mouse.
+        let clicking = pointer
+            .with_grab(|_, grab| grab.is::<ClickGrab<ShojiWM>>())
+            .unwrap_or(true);
+        let stroke = self.tablet_strokes.get(tool).filter(|_| clicking);
         let drawing = stroke.is_some();
         let stroke_surface = stroke.and_then(|stroke| stroke.surface.clone());
         let serial = SERIAL_COUNTER.next_serial();
@@ -3164,8 +3191,18 @@ impl ShojiWM {
                     tool.down(self, &TabletDownEvent { serial, time });
                     tool.frame(self, time);
                 }
-                self.tablet_strokes
-                    .insert(descriptor, TabletStroke { output, surface });
+                let stroke = TabletStroke {
+                    output,
+                    surface,
+                    press: None,
+                };
+                self.tablet_strokes.insert(descriptor.clone(), stroke);
+                if tool.is_some() {
+                    let press = self.press_tablet_tip(time);
+                    if let Some(stroke) = self.tablet_strokes.get_mut(&descriptor) {
+                        stroke.press = Some(press);
+                    }
+                }
             }
             TabletToolTipState::Up => {
                 if let Some(tool) = &tool {
@@ -3197,9 +3234,87 @@ impl ShojiWM {
         tool.frame(self, time);
     }
 
+    /// The tip is the pointer's left button, too: toolkits such as Qt take pen
+    /// events only on a canvas, and wait for the button on theirs and in menus.
+    /// It focuses the window it is on, as a click does.
+    fn press_tablet_tip(&mut self, time_msec: u32) -> TipPress {
+        self.modifier_tap.interrupt();
+        let pointer = self.seat.get_pointer().unwrap();
+        let serial = SERIAL_COUNTER.next_serial();
+        if self.runtime_input_grab.is_none()
+            && !self.session_lock_active
+            && !pointer.is_grabbed()
+        {
+            self.focus_under_tablet_tip(pointer.current_location(), serial);
+        }
+        if self.runtime_input_grab.is_some() {
+            self.input_grab_pointer_button(BTN_LEFT, ButtonState::Pressed, time_msec);
+            return TipPress::Config;
+        }
+        if self.session_lock_active {
+            self.forward_locked_pointer_button(BTN_LEFT, ButtonState::Pressed, serial, time_msec);
+        } else {
+            self.tablet_tip_button(ButtonState::Pressed, serial, time_msec);
+        }
+        TipPress::Client
+    }
+
+    fn release_tablet_tip(&mut self, press: TipPress, time_msec: u32) {
+        match press {
+            TipPress::Client => {
+                let serial = SERIAL_COUNTER.next_serial();
+                self.tablet_tip_button(ButtonState::Released, serial, time_msec);
+            }
+            // Without a grab the config was told that it ended.
+            TipPress::Config if self.runtime_input_grab.is_some() => {
+                self.input_grab_pointer_button(BTN_LEFT, ButtonState::Released, time_msec);
+            }
+            TipPress::Config => {}
+        }
+    }
+
+    fn tablet_tip_button(&mut self, state: ButtonState, serial: Serial, time: u32) {
+        let pointer = self.seat.get_pointer().unwrap();
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button: BTN_LEFT,
+                state,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+        self.schedule_redraw();
+    }
+
+    fn focus_under_tablet_tip(&mut self, location: Point<f64, Logical>, serial: Serial) {
+        let contents = self.pointer_contents_at(location);
+        if let Some(layer) = contents.layer {
+            if layer.can_receive_keyboard_focus() {
+                self.focus_layer_surface_if_on_demand(Some(layer));
+                self.update_keyboard_focus(serial);
+            }
+            return;
+        }
+        let surface = contents.surface.map(|(surface, _)| surface);
+        let position = location.to_i32_floor();
+        let window = self
+            .window_under_transformed(LogicalPoint::new(position.x, position.y))
+            .map(|(window, _)| window.clone());
+        if let Some(window) = window
+            && self.pointer_allows_window_interaction(surface.as_ref(), &window)
+        {
+            self.focus_window_at_surface(&window, surface.as_ref(), serial);
+        }
+    }
+
     /// The tip is off the tablet: the pointer goes to what is under it now.
     fn end_tablet_stroke(&mut self, tool: &TabletToolDescriptor, time_msec: u32) {
-        if self.tablet_strokes.remove(tool).is_some() {
+        if let Some(stroke) = self.tablet_strokes.remove(tool) {
+            if let Some(press) = stroke.press {
+                self.release_tablet_tip(press, time_msec);
+            }
             self.refresh_pointer_focus(time_msec);
         }
     }
@@ -3231,8 +3346,16 @@ impl ShojiWM {
             tool.unset_grab(self, serial, time);
             tool.frame(self, time);
         }
-        for stroke in self.tablet_strokes.values_mut() {
-            stroke.surface = None;
+        let presses: Vec<_> = self
+            .tablet_strokes
+            .values_mut()
+            .filter_map(|stroke| {
+                stroke.surface = None;
+                stroke.press.take()
+            })
+            .collect();
+        for press in presses {
+            self.release_tablet_tip(press, time);
         }
     }
 
@@ -4474,7 +4597,7 @@ impl ShojiWM {
             .is_some_and(|drag| drag.device == crate::dnd::DragDevice::Pointer);
         if (pointer.is_grabbed() && !dragging)
             || self.runtime_input_grab.is_some()
-            || !self.tablet_strokes.is_empty()
+            || (!self.tablet_strokes.is_empty() && !dragging)
         {
             return;
         }

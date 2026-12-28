@@ -609,16 +609,16 @@ pub struct ShojiWM {
     /// `keyboard.numLock`: the startup state and its state file.
     pub num_lock: crate::num_lock::NumLockState,
     pub consumed_pointer_buttons: HashSet<(String, u32)>,
-    pub modifier_tap: crate::modifier_tap::ModifierTapTracker,
-    pub pending_tap_binding_ids: Vec<String>,
-    /// A binding whose key the keyboard filter left to the client, run right
-    /// after.
-    pub non_consuming_key_binding_id: Option<String>,
     /// The strokes being drawn, by the tablet tool that draws them.
     pub(crate) tablet_strokes: HashMap<
         smithay::backend::input::TabletToolDescriptor,
         crate::input::TabletStroke,
     >,
+    pub modifier_tap: crate::modifier_tap::ModifierTapTracker,
+    pub pending_tap_binding_ids: Vec<String>,
+    /// A binding whose key the keyboard filter left to the client, run right
+    /// after.
+    pub non_consuming_key_binding_id: Option<String>,
     /// A pointer focus refresh waits in an idle callback.
     pub pointer_focus_refresh_queued: bool,
     /// A pointer constraint sync waits in an idle callback.
@@ -1839,7 +1839,6 @@ impl ShojiWM {
         PointerGesturesState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
         // Graphics tablets (Wacom and the like) reach clients through zwp_tablet_v2.
-        // イベントの配送は input.rs の process_input_event_inner 側で行う。
         smithay::wayland::tablet_manager::TabletManagerState::new::<Self>(&dh);
 
         // Data device is responsible for clipboard and drag-and-drop
@@ -2146,10 +2145,10 @@ impl ShojiWM {
             current_keyboard_modifiers: ModifiersState::default(),
             num_lock: Default::default(),
             consumed_pointer_buttons: HashSet::new(),
+            tablet_strokes: HashMap::new(),
             modifier_tap: Default::default(),
             pending_tap_binding_ids: Vec::new(),
             non_consuming_key_binding_id: None,
-            tablet_strokes: HashMap::new(),
             pointer_focus_refresh_queued: false,
             pointer_constraint_sync_queued: false,
             lid_closed: None,
