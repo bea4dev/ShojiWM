@@ -507,17 +507,24 @@ COMPOSITOR.key.bind("toggle-focused-window-maximize", "Super+M", () => {
 COMPOSITOR.key.bind("toggle-focused-window-fullscreen", "Super+F", () => {
   HYBRID_WINDOW_MANAGER.toggleFocusedWindowFullscreen();
 });
-COMPOSITOR.key.bind("tile-focus-left-quick", "Super+Left", () => {
+// Tiling keys. Super+arrows stay on this monitor: focus stops at the end of
+// the row. Ctrl adds force: at the end of the row it breaks through to the
+// monitor beside (by where the outputs are placed), and up/down switch
+// workspaces. Shift carries the focused window along.
+// Keyboard focus takes the cursor to the window it lands on (Hyprland's warp);
+// `false` leaves the cursor where it is.
+HYBRID_WINDOW_MANAGER.warpCursorOnKeyboardFocus = true;
+COMPOSITOR.key.bind("tile-focus-left", "Super+Left", () => {
   HYBRID_WINDOW_MANAGER.focusTile(-1);
 });
-COMPOSITOR.key.bind("tile-focus-right-quick", "Super+Right", () => {
+COMPOSITOR.key.bind("tile-focus-right", "Super+Right", () => {
   HYBRID_WINDOW_MANAGER.focusTile(1);
 });
-COMPOSITOR.key.bind("tile-focus-left", "Super+Ctrl+Left", () => {
-  HYBRID_WINDOW_MANAGER.focusTile(-1);
+COMPOSITOR.key.bind("tile-focus-left-or-monitor", "Super+Ctrl+Left", () => {
+  HYBRID_WINDOW_MANAGER.focusTileOrMonitor(-1);
 });
-COMPOSITOR.key.bind("tile-focus-right", "Super+Ctrl+Right", () => {
-  HYBRID_WINDOW_MANAGER.focusTile(1);
+COMPOSITOR.key.bind("tile-focus-right-or-monitor", "Super+Ctrl+Right", () => {
+  HYBRID_WINDOW_MANAGER.focusTileOrMonitor(1);
 });
 COMPOSITOR.key.bind("tile-move-left", "Super+Shift+Left", () => {
   HYBRID_WINDOW_MANAGER.moveFocusedTile(-1);
@@ -525,6 +532,14 @@ COMPOSITOR.key.bind("tile-move-left", "Super+Shift+Left", () => {
 });
 COMPOSITOR.key.bind("tile-move-right", "Super+Shift+Right", () => {
   HYBRID_WINDOW_MANAGER.moveFocusedTile(1);
+  scheduleWorkspaceBroadcast();
+});
+COMPOSITOR.key.bind("tile-move-left-or-monitor", "Super+Ctrl+Shift+Left", () => {
+  HYBRID_WINDOW_MANAGER.moveFocusedTileOrMonitor(-1);
+  scheduleWorkspaceBroadcast();
+});
+COMPOSITOR.key.bind("tile-move-right-or-monitor", "Super+Ctrl+Shift+Right", () => {
+  HYBRID_WINDOW_MANAGER.moveFocusedTileOrMonitor(1);
   scheduleWorkspaceBroadcast();
 });
 COMPOSITOR.key.bind("window-move-workspace-prev", "Super+Shift+Up", () => {
@@ -536,11 +551,11 @@ COMPOSITOR.key.bind("window-move-workspace-next", "Super+Shift+Down", () => {
   scheduleWorkspaceBroadcast();
 });
 COMPOSITOR.key.bind("workspace-prev", "Super+Ctrl+Up", () => {
-  HYBRID_WINDOW_MANAGER.switchWorkspace(-1);
+  HYBRID_WINDOW_MANAGER.switchWorkspace(-1, { warpCursor: true });
   scheduleWorkspaceBroadcast();
 });
 COMPOSITOR.key.bind("workspace-next", "Super+Ctrl+Down", () => {
-  HYBRID_WINDOW_MANAGER.switchWorkspace(1);
+  HYBRID_WINDOW_MANAGER.switchWorkspace(1, { warpCursor: true });
   scheduleWorkspaceBroadcast();
 });
 

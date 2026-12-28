@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { COMPOSITOR, type WaylandWindow } from "../packages/shoji_wm/src/index";
+import { updateOutputState } from "../packages/shoji_wm/src/output";
+import { createReactiveWindow } from "../packages/shoji_wm/src/reactive-window";
+import type {
+  OutputStateSnapshot,
+  WaylandWindowActions,
+  WaylandWindowSnapshot,
+} from "../packages/shoji_wm/src/types";
+import {
+  HybridWindowManager,
+  WINDOW_STATE_RECT,
+} from "../packages/config/src/window-manager";
+
+// The default config's tiling keys: Super+arrows stay on the monitor, Ctrl
+// breaks through the end of the row to the monitor beside it (as the outputs
+// are placed), Shift carries the window; keyboard focus takes the cursor along.
+
+const TITLEBAR = 30;
+
+function output(
+  name: string,
+  width: number,
+  height: number,
+  x: number,
+  y = 0,
+): OutputStateSnapshot {
+  return {
+    name,
+    enabled: true,
+    resolution: { width, height, refreshRate: 60 },
+    position: { x, y },
+    scale: 1,
+    availableModes: [],
+    hdrSupported: false,
+  };
+}
+
+let wm: HybridWindowManager;
+COMPOSITOR.event.onOutputChange((event) => wm.onOutputChange(event));
+
+const warps: { x: number; y: number }[] = [];
+(globalThis as Record<string, unknown>).__SHOJI_CURSOR_SET_POSITION__ = (
+  target: { x: number; y: number },
+) => void warps.push(target);
+
+interface Handle {
+  snapshot: WaylandWindowSnapshot;
+  update(snapshot: WaylandWindowSnapshot): void;
+  window: WaylandWindow;
+}
+let handles = new Map<string, Handle>();
+
+/** Focus as the compositor reports it: the old window loses it, then the new one gets it. */
+function setFocus(id: string) {
+  for (const focused of [false, true]) {
+    for (const [windowId, handle] of handles) {
+      if ((windowId === id) !== focused || handle.snapshot.isFocused === focused) {
+        continue;
+      }
+      handle.snapshot = { ...handle.snapshot, isFocused: focused };
+      handle.update(handle.snapshot);
+      wm.onFocus(handle.window, focused);
+    }
+  }
+}
+
+function focused(): string | undefined {
+  return [...handles.values()].find((handle) => handle.snapshot.isFocused)?.window.id;
+}
+
+function pointerTo(x: number, y: number, outputName: string, windowId?: string) {
+  wm.onPointerMove({
+    position: { x, y },
+    outputName,
+    target: windowId ? { kind: "window", windowId } : { kind: "none" },
+  } as Parameters<HybridWindowManager["onPointerMove"]>[0]);
+}
+
+function start(...outputs: OutputStateSnapshot[]) {
+  wm = new HybridWindowManager((window) => ({
+    x: 0,
+    y: 0,
+    width: window.position.width,
+    height: window.position.height + TITLEBAR,
+  }));
+  handles = new Map();
+  warps.length = 0;
+  updateOutputState({});
+  updateOutputState(Object.fromEntries(outputs.map((entry) => [entry.name, entry])));
+}
+
+let nextId = 0;
+
+function openWindow(width = 900): WaylandWindow {
+  nextId += 1;
+  const id = `window-${nextId}`;
+  const area = { x: 0, y: 0, width, height: 600 };
+  const actions = new Proxy(
+    { focus: () => setFocus(id) } as Partial<WaylandWindowActions>,
+    { get: (target, key) => Reflect.get(target, key) ?? (() => {}) },
+  ) as WaylandWindowActions;
+  const snapshot = {
+    id,
+    title: "",
+    position: area,
+    rect: area,
+    isFocused: false,
+    isFloating: true,
+    isMaximized: false,
+    isFullscreen: false,
+    isXwayland: false,
+    decoration: {},
+    sizeConstraints: { min: { width: 100, height: 100 } },
+    isResizable: true,
+    isTransient: false,
+    interaction: {},
+  } as unknown as WaylandWindowSnapshot;
+  const handle = createReactiveWindow(snapshot, actions);
+  handles.set(id, { snapshot, update: handle.update, window: handle.window });
+  wm.onOpen(handle.window);
+  wm.onInitialConfigure(handle.window);
+  wm.onFirstCommit(handle.window);
+  setFocus(id);
+  return handle.window;
+}
+
+const rectOf = (window: WaylandWindow) => ({ ...window.state[WINDOW_STATE_RECT]() });
+
+function centerOf(window: WaylandWindow) {
+  const rect = rectOf(window);
+  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+}
+
+const LEFT = () => output("DP-1", 1600, 1000, 0);
+const RIGHT = () => output("DP-2", 1600, 1000, 1600);
+
+/** Two tiles on each of two monitors side by side; focus on the left one's last tile. */
+function twoMonitors() {
+  start(LEFT(), RIGHT());
+  pointerTo(2400, 500, "DP-2");
+  wm.toggleCurrentWorkspaceTiling();
+  const c = openWindow();
+  const d = openWindow();
+  pointerTo(800, 500, "DP-1");
+  wm.toggleCurrentWorkspaceTiling();
+  const a = openWindow();
+  const b = openWindow();
+  warps.length = 0;
+  return { a, b, c, d };
+}
+
+test("Super+Right stops at the end of the row", () => {
+  const { b } = twoMonitors();
+  wm.focusTile(1);
+  assert.equal(focused(), b.id);
+  assert.equal(wm.getCurrentMonitorName(), "DP-1");
+});
+
+test("Super+Ctrl+Right breaks through to the monitor on the right, its first tile", () => {
+  const { b, c } = twoMonitors();
+  wm.focusTileOrMonitor(1);
+  assert.equal(focused(), c.id);
+  assert.equal(wm.getCurrentMonitorName(), "DP-2");
+  assert.deepEqual(warps.at(-1), centerOf(c));
+  // And back: the right monitor's first tile is the end of its row.
+  wm.focusTileOrMonitor(-1);
+  assert.equal(focused(), b.id);
+  assert.equal(wm.getCurrentMonitorName(), "DP-1");
+});
+
+test("Super+Ctrl+Left inside the row moves along it like Super+Left", () => {
+  const { a } = twoMonitors();
+  wm.focusTileOrMonitor(-1);
+  assert.equal(focused(), a.id);
+  assert.equal(wm.getCurrentMonitorName(), "DP-1");
+});
+
+test("Super+Ctrl+Shift+Right carries the last tile to the first slot on the right", () => {
+  const { b, c } = twoMonitors();
+  wm.moveFocusedTileOrMonitor(1);
+  assert.equal(focused(), b.id);
+  assert.equal(wm.getCurrentMonitorName(), "DP-2");
+  const moved = rectOf(b);
+  assert.ok(moved.x >= 1600 && moved.x < rectOf(c).x, `${moved.x} vs ${rectOf(c).x}`);
+});
+
+test("Super+Shift+Right at the end of the row stays", () => {
+  const { b } = twoMonitors();
+  const before = rectOf(b);
+  wm.moveFocusedTile(1);
+  assert.deepEqual(rectOf(b), before);
+  assert.equal(wm.getCurrentMonitorName(), "DP-1");
+});
+
+test("a monitor above is not the one on the right", () => {
+  start(output("DP-1", 1600, 1000, 0, 0), output("DP-2", 1600, 1000, 200, -1000));
+  pointerTo(800, 500, "DP-1");
+  wm.toggleCurrentWorkspaceTiling();
+  const a = openWindow();
+  wm.focusTileOrMonitor(1);
+  assert.equal(focused(), a.id);
+  assert.equal(wm.getCurrentMonitorName(), "DP-1");
+});
+
+test("of two monitors on the right, the one level with the cursor", () => {
+  start(
+    output("DP-1", 1600, 2000, 0, 0),
+    output("DP-2", 1600, 1000, 1600, 0),
+    output("DP-3", 1600, 1000, 1600, 1000),
+  );
+  pointerTo(800, 1500, "DP-1");
+  wm.focusTileOrMonitor(1);
+  assert.equal(wm.getCurrentMonitorName(), "DP-3");
+});
+
+test("an empty monitor takes the cursor alone", () => {
+  start(LEFT(), RIGHT());
+  pointerTo(800, 500, "DP-1");
+  wm.toggleCurrentWorkspaceTiling();
+  const a = openWindow();
+  warps.length = 0;
+  wm.focusTileOrMonitor(1);
+  assert.equal(focused(), a.id);
+  assert.equal(wm.getCurrentMonitorName(), "DP-2");
+  assert.deepEqual(warps.at(-1), { x: 2400, y: 500 });
+});
+
+test("the cursor goes to the window focus lands on, and stays when already over it", () => {
+  const { a, b } = twoMonitors();
+  pointerTo(centerOf(b).x, centerOf(b).y, "DP-1", b.id);
+  wm.focusTile(-1);
+  assert.equal(focused(), a.id);
+  // `a` may stick out of the screen: the middle of its part on screen.
+  const rect = rectOf(a);
+  const left = Math.max(rect.x, 0);
+  const right = Math.min(rect.x + rect.width, 1600);
+  assert.deepEqual(warps.at(-1), { x: (left + right) / 2, y: rect.y + rect.height / 2 });
+  const count = warps.length;
+  pointerTo(warps.at(-1)!.x, warps.at(-1)!.y, "DP-1", a.id);
+  wm.focusTile(-1);
+  assert.equal(warps.length, count);
+});
+
+test("while the tiles slide, the pointer does not take focus", () => {
+  const { a, b } = twoMonitors();
+  wm.focusTile(-1);
+  assert.equal(focused(), a.id);
+  pointerTo(centerOf(b).x, centerOf(b).y, "DP-1", b.id);
+  assert.equal(focused(), a.id);
+});
+
+test("with the warp off the cursor stays", () => {
+  const { a } = twoMonitors();
+  wm.warpCursorOnKeyboardFocus = false;
+  wm.focusTile(-1);
+  assert.equal(focused(), a.id);
+  assert.equal(warps.length, 0);
+});

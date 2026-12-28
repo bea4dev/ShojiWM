@@ -22,7 +22,25 @@ pub struct LayoutOptions {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AddWindowOptions {
     pub restore_scroll_if_initially_floating: bool,
+    /// For a window carried over from another workspace: the tile slot it takes.
+    pub tile_index: Option<usize>,
 }
+
+/// What a press of a tile focus key did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusStep {
+    /// Panned the active tile into view.
+    Panned,
+    /// Moved to another tile.
+    Moved,
+    /// Hit the end of the row (no tile that way, or no tiles at all).
+    Edge,
+}
+
+/// Coming in from another monitor, a tile showing less than this much (or less
+/// than half of itself) at the screen edge is not the one keyboard focus lands
+/// on.
+const ENTRY_TILE_MIN_SHOWN_PX: f64 = 64.0;
 
 /// What a window carries along when it moves between workspaces.
 #[derive(Debug, Clone)]
@@ -168,6 +186,11 @@ impl Workspace {
                 .then(|| self.tile_insertion_index_after_focused_window());
         self.windows.push(window);
         if let Some(index) = tile_insertion_index {
+            self.move_tile_window_to_index(window, index);
+        } else if let Some(index) = options.tile_index
+            && self.is_tiled
+            && self.should_tile(window)
+        {
             self.move_tile_window_to_index(window, index);
         }
         let tileable_in_current_mode = !self.is_tiled || self.should_tile(window);
@@ -478,9 +501,25 @@ impl Workspace {
         Some(snapshot)
     }
 
-    pub fn add_moved_window(&mut self, window: Window, snapshot: WorkspaceWindowSnapshot) -> bool {
+    pub fn add_moved_window(
+        &mut self,
+        window: Window,
+        snapshot: WorkspaceWindowSnapshot,
+        tile_index: Option<usize>,
+    ) -> bool {
         self.restored_window_state.insert(window, snapshot);
-        self.add_window(window, AddWindowOptions::default())
+        self.add_window(
+            window,
+            AddWindowOptions {
+                tile_index,
+                ..AddWindowOptions::default()
+            },
+        )
+    }
+
+    /// How many tiles the row holds (minimized windows aside).
+    pub fn tile_count(&self) -> usize {
+        self.tileable_windows().len()
     }
 
     pub fn is_restoring_window(&self, window: Window) -> bool {
@@ -1237,10 +1276,11 @@ impl Workspace {
         1000.0 / refresh.max(1.0)
     }
 
-    pub fn focus_relative(&mut self, direction: i32) {
+    /// Focus the neighboring tile, and say what the press did.
+    pub fn focus_relative(&mut self, direction: i32) -> FocusStep {
         let tileable = self.tileable_windows();
         if tileable.is_empty() {
-            return;
+            return FocusStep::Edge;
         }
         let active_index = self
             .active_window
@@ -1248,7 +1288,7 @@ impl Workspace {
         if let Some(index) = active_index
             && self.pan_active_tile_into_view(&tileable, index, direction)
         {
-            return;
+            return FocusStep::Panned;
         }
         let fallback = self.focus_fallback_tile_index(&tileable, direction);
         let current = match (active_index, fallback) {
@@ -1262,6 +1302,80 @@ impl Workspace {
         self.scroll_to_window(tileable[next], false);
         self.apply_layout(LayoutOptions::default());
         self.focus_active_window();
+        if active_index == Some(next) {
+            FocusStep::Edge
+        } else {
+            FocusStep::Moved
+        }
+    }
+
+    /// Focus the tile that keyboard navigation coming from the neighboring
+    /// monitor meets first: the one on screen nearest the side it enters by —
+    /// the left edge when heading right (`direction` 1), the right edge when
+    /// heading left. A sliver at the screen edge is passed over for the next
+    /// tile, which is what the eye takes for the edge one; the tile is then
+    /// panned fully into view. `None` when there are no tiles.
+    pub fn focus_entry_tile(&mut self, direction: i32) -> Option<Window> {
+        let tileable = self.tileable_windows();
+        if tileable.is_empty() {
+            return None;
+        }
+        let viewport = self.tile_viewport_rect();
+        let on_screen: Vec<(Window, f64, f64)> = tileable
+            .iter()
+            .enumerate()
+            .map(|(index, window)| {
+                let left =
+                    self.tile_left_for_index(&tileable, index, viewport) - self.scroll_offset;
+                let width = self.tile_width_for_window(*window, viewport);
+                let shown = (left + width).min(viewport.width) - left.max(0.0);
+                (*window, shown, width)
+            })
+            .filter(|(_, shown, _)| *shown > 0.0)
+            .collect();
+        let substantial: Vec<Window> = on_screen
+            .iter()
+            .filter(|(_, shown, width)| *shown >= (width / 2.0).min(ENTRY_TILE_MIN_SHOWN_PX))
+            .map(|(window, _, _)| *window)
+            .collect();
+        let candidates: Vec<Window> = if substantial.is_empty() {
+            on_screen.iter().map(|(window, _, _)| *window).collect()
+        } else {
+            substantial
+        };
+        let pick = |list: &[Window]| {
+            if direction > 0 {
+                list.first().copied()
+            } else {
+                list.last().copied()
+            }
+        };
+        let window = pick(&candidates)
+            .or_else(|| self.active_window_in(&tileable))
+            .or_else(|| pick(&tileable))?;
+        self.active_window = Some(window);
+        self.scroll_to_window(window, false);
+        self.apply_layout(LayoutOptions::default());
+        window.focus();
+        Some(window)
+    }
+
+    /// Make `window` the active tile and scroll it into view (no centering).
+    pub fn bring_tile_into_view(&mut self, window: Window) {
+        if !self.is_tiled || !self.should_tile(window) {
+            return;
+        }
+        self.active_window = Some(window);
+        self.scroll_to_window(window, false);
+        self.apply_layout(LayoutOptions::default());
+    }
+
+    /// The window that `focus_active_window` focuses: the active tile in a
+    /// tiled workspace, the last focused window in a floating one.
+    pub fn active_focus_target(&self) -> Option<Window> {
+        self.active_window.filter(|active| {
+            self.windows.contains(active) && !get(*active, &WINDOW_STATE_MINIMIZED)
+        })
     }
 
     /// A focused tile sticking out on the side the focus key heads first

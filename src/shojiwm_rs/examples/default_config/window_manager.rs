@@ -29,7 +29,10 @@ use shojiwm_rs::{
 
 use crate::{
     window_animation::{play_rect_animation, stop_rect_animation},
-    workspace::{AddWindowOptions, LayoutOptions, Workspace, WorkspaceTransition},
+    workspace::{
+        AddWindowOptions, FocusStep, LayoutOptions, Workspace, WorkspaceTransition,
+        WorkspaceWindowSnapshot,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +155,9 @@ pub const TILE_WIDTH_RATIO: f64 = 0.5;
 pub const TILE_MIN_WIDTH: f64 = 240.0;
 /// Fractional-scale rounding can leave a tile a hair past the screen edge.
 pub const TILE_FOCUS_OVERFLOW_EPSILON: f64 = 1.0;
+/// After keyboard navigation's slide, how much later the cursor is put down
+/// again so that what is under it is picked anew.
+const POINTER_REPICK_DELAY_MS: f64 = 50.0;
 
 // Windows-style edge snapping for floating drags (logical px).
 const SNAP_EDGE_PX: f64 = 16.0;
@@ -231,6 +237,52 @@ pub fn maximized_rect_on(window: Window, output: Option<&str>) -> Rect {
         return inset_maximized(usable);
     }
     output_rect(output).map_or(rect, inset_maximized)
+}
+
+fn intersect_rects(a: Rect, b: Rect) -> Option<Rect> {
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = a.right().min(b.right());
+    let bottom = a.bottom().min(b.bottom());
+    (right > left && bottom > top).then(|| Rect::new(left, top, right - left, bottom - top))
+}
+
+/// `(x, y)` moved inside `rect` (by at least a pixel from the far edges).
+fn clamp_point_into(x: f64, y: f64, rect: Rect) -> PointerMovePointSnapshot {
+    PointerMovePointSnapshot {
+        x: clamp(x, rect.x, rect.x + (rect.width - 1.0).max(0.0)),
+        y: clamp(y, rect.y, rect.y + (rect.height - 1.0).max(0.0)),
+    }
+}
+
+/// `rect` moved (not resized) to lie within `bounds` as far as it fits.
+fn clamp_rect_into(rect: Rect, bounds: Rect) -> Rect {
+    Rect::new(
+        clamp(
+            rect.x,
+            bounds.x,
+            bounds.x + (bounds.width - rect.width).max(0.0),
+        ),
+        clamp(
+            rect.y,
+            bounds.y,
+            bounds.y + (bounds.height - rect.height).max(0.0),
+        ),
+        rect.width,
+        rect.height,
+    )
+}
+
+fn monitor_center(monitor: &str) -> PointerMovePointSnapshot {
+    let rect = COMPOSITOR
+        .layer
+        .usable_area(monitor)
+        .or_else(|| output_rect(monitor))
+        .unwrap_or_default();
+    PointerMovePointSnapshot {
+        x: rect.center_x(),
+        y: rect.center_y(),
+    }
 }
 
 fn wall_clock_ms() -> f64 {
@@ -561,6 +613,14 @@ pub struct HybridWindowManager {
     instant_transitions: bool,
     /// Where the pointer was when a kinetic scroll started, per workspace.
     kinetic_frame_context: HashMap<u64, (Option<PointerMovePointSnapshot>, String)>,
+    /// Until when (wall clock) the pointer does not focus tiles; see
+    /// `warp_cursor_to_window`.
+    pointer_focus_held_until: f64,
+    pointer_repick_token: u64,
+    /// Keyboard navigation (the tile focus and move keys, moving a window to
+    /// another workspace, switching workspaces) takes the cursor to the window
+    /// it lands on, as Hyprland does. See `warp_cursor_to_window`.
+    pub warp_cursor_on_keyboard_focus: bool,
 }
 
 impl HybridWindowManager {
@@ -600,6 +660,9 @@ impl HybridWindowManager {
             last_restore_at: HashMap::new(),
             instant_transitions: false,
             kinetic_frame_context: HashMap::new(),
+            pointer_focus_held_until: 0.0,
+            pointer_repick_token: 0,
+            warp_cursor_on_keyboard_focus: true,
         }
     }
 
@@ -685,7 +748,9 @@ impl HybridWindowManager {
         }
         self.last_pointer_position = Some(event.position);
         self.last_pointer_target = event.target.clone();
-        self.focus_window_at_pointer_target(&event.target, event.output_name.as_deref());
+        if wall_clock_ms() >= self.pointer_focus_held_until {
+            self.focus_window_at_pointer_target(&event.target, event.output_name.as_deref());
+        }
     }
 
     pub fn on_gesture_swipe(&mut self, event: &GestureSwipeEventSnapshot) {
@@ -976,6 +1041,7 @@ impl HybridWindowManager {
             window,
             AddWindowOptions {
                 restore_scroll_if_initially_floating: deferred,
+                ..AddWindowOptions::default()
             },
         );
         let restored_during_configure = self.restored_during_initial_configure.remove(&window);
@@ -1620,22 +1686,380 @@ impl HybridWindowManager {
         }
     }
 
+    /// Focus the neighboring tile on the current monitor. Stops at the end of
+    /// the row: the monitor next door is `focus_tile_or_monitor`'s.
     pub fn focus_tile(&mut self, direction: i32) {
         if let Some(id) = self.current_workspace()
             && self.workspace_by_id(id).expect("live").is_tiled
         {
             self.ws(id).focus_relative(direction);
             self.apply_workspace_stack_policy(Some(id));
+            let target = self.ws(id).active_focus_target();
+            self.warp_cursor_to_window(id, target, None);
         }
     }
 
+    /// `focus_tile` that breaks through the end of the row: pressed there,
+    /// focus goes on to the monitor beside this one (`adjacent_monitor`), to
+    /// the tile there nearest the side it comes in by. A tile sticking out of
+    /// the screen is still panned into view first. On a floating workspace
+    /// there is no row, so it goes to the next monitor at once.
+    pub fn focus_tile_or_monitor(&mut self, direction: i32) {
+        let Some(id) = self.current_workspace() else {
+            return;
+        };
+        let (tiled, monitor) = {
+            let ws = self.workspace_by_id(id).expect("live");
+            (ws.is_tiled, ws.monitor.clone())
+        };
+        if !tiled {
+            self.focus_adjacent_monitor(&monitor, direction);
+            return;
+        }
+        let step = self.ws(id).focus_relative(direction);
+        self.apply_workspace_stack_policy(Some(id));
+        if step == FocusStep::Edge && self.focus_adjacent_monitor(&monitor, direction) {
+            return;
+        }
+        let target = self.ws(id).active_focus_target();
+        self.warp_cursor_to_window(id, target, None);
+    }
+
+    /// Swap the focused tile with its neighbor. Stops at the end of the row.
     pub fn move_focused_tile(&mut self, direction: i32) {
         if let Some(id) = self.current_workspace()
             && self.workspace_by_id(id).expect("live").is_tiled
+        {
+            let window = self.ws(id).focused_window();
+            let from = window.map(|window| get(window, &WINDOW_STATE_RECT));
+            if self.ws(id).move_focused_tile(direction) {
+                self.apply_workspace_stack_policy(Some(id));
+                self.warp_cursor_to_window(id, window, from);
+            }
+        }
+    }
+
+    /// `move_focused_tile` that breaks through the end of the row: pressed
+    /// there, the window is carried to the monitor beside this one, into the
+    /// slot on the side it comes in by. A floating window (on a floating
+    /// workspace, or above the tiles) has no row and goes at once.
+    pub fn move_focused_tile_or_monitor(&mut self, direction: i32) {
+        let Some(id) = self.current_workspace() else {
+            return;
+        };
+        let Some(window) = self.ws(id).focused_window() else {
+            return;
+        };
+        if window.is_transient().get_untracked() {
+            return;
+        }
+        let from = get(window, &WINDOW_STATE_RECT);
+        if self.workspace_by_id(id).expect("live").is_tiled
             && self.ws(id).move_focused_tile(direction)
         {
             self.apply_workspace_stack_policy(Some(id));
+            self.warp_cursor_to_window(id, Some(window), Some(from));
+            return;
         }
+        self.move_window_to_adjacent_monitor(id, window, direction);
+    }
+
+    /// The monitor beside `from` in `direction`, by where the outputs are
+    /// placed: one that lies past `from`'s facing edge (a quarter of the
+    /// narrower width may overlap). Among those, the one level with the cursor
+    /// (or with `from`'s middle) comes first, then one sharing some height with
+    /// `from`, then anything diagonal; ties go to the nearer, then to the one
+    /// whose middle is closest in height.
+    fn adjacent_monitor(&self, from: &str, direction: i32) -> Option<String> {
+        let source = output_rect(from)?;
+        let reference_y = self
+            .last_pointer_position
+            .map(|pointer| pointer.y)
+            .filter(|y| *y >= source.y && *y < source.bottom())
+            .unwrap_or_else(|| source.center_y());
+        let mut best: Option<(String, (u8, f64, f64))> = None;
+        for name in output_list() {
+            if name == from {
+                continue;
+            }
+            let Some(rect) = output_rect(&name) else {
+                continue;
+            };
+            // How far past the facing edge it starts; negative when they overlap.
+            let gap = if direction > 0 {
+                rect.x - source.right()
+            } else {
+                source.x - rect.right()
+            };
+            if gap < -source.width.min(rect.width) / 4.0 {
+                continue;
+            }
+            let shared_height = rect.bottom().min(source.bottom()) - rect.y.max(source.y);
+            let tier = if reference_y >= rect.y && reference_y < rect.bottom() {
+                0
+            } else if shared_height > 0.0 {
+                1
+            } else {
+                2
+            };
+            let score = (tier, gap.max(0.0), (rect.center_y() - reference_y).abs());
+            let better = best.as_ref().is_none_or(|(_, current)| {
+                score
+                    .0
+                    .cmp(&current.0)
+                    .then(score.1.total_cmp(&current.1))
+                    .then(score.2.total_cmp(&current.2))
+                    .is_lt()
+            });
+            if better {
+                best = Some((name, score));
+            }
+        }
+        best.map(|(name, _)| name)
+    }
+
+    /// Keyboard focus crosses to the monitor beside `from`: the tile there
+    /// nearest the side it comes in by, or in a floating workspace (or one
+    /// with no tiles) the topmost window. With no window there, the cursor
+    /// alone goes over, so the next window opens on that monitor. False when
+    /// there is no monitor.
+    fn focus_adjacent_monitor(&mut self, from: &str, direction: i32) -> bool {
+        let Some(monitor) = self.adjacent_monitor(from, direction) else {
+            return false;
+        };
+        let index = self.active_index(&monitor);
+        let id = self.ensure_workspace(&monitor, index);
+        self.current_monitor = monitor.clone();
+        let mut window = if self.workspace_by_id(id).expect("live").is_tiled {
+            self.ws(id).focus_entry_tile(direction)
+        } else {
+            None
+        };
+        if window.is_none() {
+            window = self.topmost_window_on(id);
+            if let Some(window) = window {
+                window.focus();
+            }
+        }
+        self.apply_workspace_stack_policy(Some(id));
+        if window.is_some() {
+            self.warp_cursor_to_window(id, window, None);
+        } else if self.warp_cursor_on_keyboard_focus {
+            let center = monitor_center(&monitor);
+            self.warp_cursor_to(center);
+        }
+        true
+    }
+
+    /// Carry `window` from workspace `from` to the active workspace of the
+    /// monitor beside it: a tile takes the slot on the side it comes in by, a
+    /// floating window keeps its place relative to the monitor's corner (kept
+    /// on screen). It slides over from where it was.
+    fn move_window_to_adjacent_monitor(&mut self, from: u64, window: Window, direction: i32) {
+        let from_monitor = self.workspace_by_id(from).expect("live").monitor.clone();
+        let Some(monitor) = self.adjacent_monitor(&from_monitor, direction) else {
+            return;
+        };
+        let (Some(source_bounds), Some(target_bounds)) =
+            (output_rect(&from_monitor), output_rect(&monitor))
+        else {
+            return;
+        };
+        self.sync_workspaces();
+        let index = self.active_index(&monitor);
+        let target = self.ensure_workspace(&monitor, index);
+        let from_rect = get(window, &WINDOW_STATE_RECT);
+        let was_tile = {
+            let ws = self.workspace_by_id(from).expect("live");
+            ws.is_tiled && ws.should_tile(window)
+        };
+        let Some(moved) = self.ws(from).take_window_for_move(window) else {
+            return;
+        };
+        let carry = |rect: Rect| {
+            clamp_rect_into(
+                Rect::new(
+                    rect.x - source_bounds.x + target_bounds.x,
+                    rect.y - source_bounds.y + target_bounds.y,
+                    rect.width,
+                    rect.height,
+                ),
+                target_bounds,
+            )
+        };
+        let snapshot = WorkspaceWindowSnapshot {
+            // A tile's floating rect is in its row's scrolled coordinates; the
+            // window is placed afresh if tiling goes off on the new monitor.
+            floating_rect: (!was_tile).then(|| carry(from_rect)),
+            restore_rect: moved.restore_rect.map(carry),
+            // Snap zones belong to the old monitor's layout.
+            snap_zone: None,
+            snap_monitor: None,
+            ..moved
+        };
+        // Joining lays the row out without animation, which is right for a
+        // workspace out of sight but not for one on screen: its tiles slide
+        // aside.
+        let settled: Vec<(Window, Rect)> = self
+            .workspace_by_id(target)
+            .expect("live")
+            .list_windows()
+            .into_iter()
+            .map(|current| (current, get(current, &WINDOW_STATE_RECT)))
+            .collect();
+        let tile_index = if direction > 0 {
+            0
+        } else {
+            self.workspace_by_id(target).expect("live").tile_count()
+        };
+        self.ws(target)
+            .add_moved_window(window, snapshot, Some(tile_index));
+        for (current, rect) in settled {
+            stop_rect_animation(current, &WINDOW_STATE_RECT);
+            set(current, &WINDOW_STATE_RECT, rect);
+        }
+        self.ws(from).apply_layout(LayoutOptions::default());
+
+        // Slide in from where it was rather than appear in place.
+        let target_tiled = self.workspace_by_id(target).expect("live").is_tiled;
+        let mut landed = get(window, &WINDOW_STATE_RECT);
+        if !target_tiled {
+            if get(window, &WINDOW_STATE_FULLSCREEN) {
+                landed = self.fullscreen_rect_for_window(window, Some(&monitor));
+            } else if get(window, &WINDOW_STATE_MAXIMIZED) {
+                landed = self.maximized_rect_for_window(window, Some(&monitor));
+            }
+        }
+        stop_rect_animation(window, &WINDOW_STATE_RECT);
+        set(window, &WINDOW_STATE_RECT, from_rect);
+        if target_tiled && self.ws(target).should_tile(window) {
+            self.ws(target).bring_tile_into_view(window);
+        } else {
+            play_rect_animation(
+                window,
+                &WINDOW_STATE_RECT,
+                landed,
+                WINDOW_MANAGEMENT_EASING,
+                TILE_ANIMATION_DURATION,
+            );
+            self.ws(target).apply_layout(LayoutOptions::default());
+        }
+
+        self.current_monitor = monitor;
+        window.focus();
+        self.apply_workspace_stack_policy(Some(from));
+        self.apply_workspace_stack_policy(Some(target));
+        self.sync_workspace_visibility();
+        self.warp_cursor_to_window(target, Some(window), Some(from_rect));
+    }
+
+    /// The topmost window shown in workspace `id`.
+    fn topmost_window_on(&self, id: u64) -> Option<Window> {
+        self.workspace_by_id(id)?
+            .list_windows()
+            .into_iter()
+            .filter(|window| {
+                !get(*window, &WINDOW_STATE_MINIMIZED) && self.window_stack.has(*window)
+            })
+            .max_by_key(|window| self.window_stack.z_index_value(*window))
+    }
+
+    /// Hyprland's cursor warp, for keyboard navigation: the cursor goes to the
+    /// middle of the window focus lands on — of the part of it on its monitor,
+    /// where the layout puts it, not where it is sliding through. A window the
+    /// key carried along (`carried_from` is where it was) takes the cursor
+    /// with it at the same spot inside. Left alone when already over the
+    /// window.
+    ///
+    /// Tiles take focus under the pointer, so a cursor left behind would hand
+    /// focus back to the old window at the first nudge of the mouse, and the
+    /// monitor under it, where launchers open, would stay the old one. For the
+    /// same reason pointer focus waits until the layout has settled: until
+    /// then other windows slide through under the cursor.
+    fn warp_cursor_to_window(
+        &mut self,
+        workspace: u64,
+        window: Option<Window>,
+        carried_from: Option<Rect>,
+    ) {
+        let Some(window) = window else {
+            return;
+        };
+        if !self.warp_cursor_on_keyboard_focus {
+            return;
+        }
+        self.pointer_focus_held_until = wall_clock_ms() + TILE_ANIMATION_DURATION;
+        let rect = get(window, &WINDOW_STATE_RECT);
+        let shown = self
+            .workspace_by_id(workspace)
+            .and_then(|ws| output_rect(&ws.monitor))
+            .and_then(|bounds| intersect_rects(rect, bounds))
+            .unwrap_or(rect);
+        let pointer = self.last_pointer_position;
+        if let (Some(from), Some(pointer)) = (carried_from, pointer)
+            && from.contains(pointer.x, pointer.y)
+        {
+            let point = clamp_point_into(
+                rect.x + pointer.x - from.x,
+                rect.y + pointer.y - from.y,
+                shown,
+            );
+            self.warp_cursor_to(point);
+            return;
+        }
+        if carried_from.is_none()
+            && let Some(pointer) = pointer
+            && shown.contains(pointer.x, pointer.y)
+        {
+            self.repick_pointer_when_settled(pointer);
+            return;
+        }
+        self.warp_cursor_to(PointerMovePointSnapshot {
+            x: shown.center_x(),
+            y: shown.center_y(),
+        });
+    }
+
+    fn warp_cursor_to(&mut self, point: PointerMovePointSnapshot) {
+        COMPOSITOR.cursor.set_position(CursorPosition::Global {
+            x: point.x,
+            y: point.y,
+        });
+        // `set_position` does not come back through `on_pointer_move`.
+        self.last_pointer_position = Some(point);
+        if let Some(monitor) = output_name_at(point.x, point.y) {
+            self.current_monitor = monitor;
+        }
+        self.repick_pointer_when_settled(point);
+    }
+
+    /// The cursor lands while windows are still sliding (tiles, a workspace
+    /// switch), so what is under it then — the surface the client is told the
+    /// pointer entered, and where — is not what is there once they stop, and
+    /// a cursor that does not move is not looked at again. Put it down once
+    /// more at the same spot when the slide is over, unless the mouse has
+    /// moved since.
+    fn repick_pointer_when_settled(&mut self, point: PointerMovePointSnapshot) {
+        self.pointer_repick_token += 1;
+        let token = self.pointer_repick_token;
+        let handle = self.handle.clone();
+        set_timeout(
+            TILE_ANIMATION_DURATION.max(WORKSPACE_SWITCH_ANIMATION_DURATION)
+                + POINTER_REPICK_DELAY_MS,
+            move || {
+                let Some(manager) = handle.upgrade() else {
+                    return;
+                };
+                manager.with(|wm| {
+                    if wm.pointer_repick_token == token && wm.last_pointer_position == Some(point) {
+                        COMPOSITOR.cursor.set_position(CursorPosition::Global {
+                            x: point.x,
+                            y: point.y,
+                        });
+                    }
+                });
+            },
+        );
     }
 
     pub fn move_focused_window_to_workspace(&mut self, direction: i32) {
@@ -1657,10 +2081,11 @@ impl HybridWindowManager {
             return;
         }
         let target = self.ensure_workspace(&monitor, target_index);
+        let from_rect = get(window, &WINDOW_STATE_RECT);
         let Some(snapshot) = self.ws(from).take_window_for_move(window) else {
             return;
         };
-        self.ws(target).add_moved_window(window, snapshot);
+        self.ws(target).add_moved_window(window, snapshot, None);
         self.ws(from).apply_layout(LayoutOptions::default());
         self.ws(target).apply_layout(LayoutOptions::default());
         self.switch_workspace_to(&monitor, target_index, false);
@@ -1671,6 +2096,7 @@ impl HybridWindowManager {
         self.apply_workspace_stack_policy(Some(from));
         self.apply_workspace_stack_policy(Some(target));
         self.sync_workspace_visibility();
+        self.warp_cursor_to_window(target, Some(window), Some(from_rect));
     }
 
     pub fn close_focused_window(&self) {
@@ -1737,6 +2163,20 @@ impl HybridWindowManager {
             (current as i64 + direction as i64).max(1) as u32,
             true,
         );
+    }
+
+    /// `switch_workspace` from the keyboard: takes the cursor to the window
+    /// focused there; see `warp_cursor_to_window`.
+    pub fn switch_workspace_by_key(&mut self, direction: i32) {
+        let before = self.current_monitor_name();
+        let current = self.active_index(&before);
+        self.switch_workspace(direction);
+        let index = self.active_index(&before);
+        if index != current {
+            let id = self.ensure_workspace(&before, index);
+            let target = self.ws(id).active_focus_target();
+            self.warp_cursor_to_window(id, target, None);
+        }
     }
 
     /// Animated switch to `target_index` on `monitor`, sliding in the

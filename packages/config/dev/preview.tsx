@@ -123,7 +123,7 @@ function dragWindows(windows: WaylandWindow[]) {
 }
 
 // Load for profiling: moves the tile focus back and forth every half second
-// for `PREVIEW.dragSeconds`, the way Super+Ctrl+Left/Right does.
+// for `PREVIEW.dragSeconds`, the way Super+Left/Right does.
 function focusCycle() {
   let startedAt: number | null = null;
   let step = 0;

@@ -623,24 +623,49 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
     bind("toggle-focused-window-fullscreen", "Super+F", false, |wm| {
         wm.toggle_focused_window_fullscreen()
     });
-    bind("tile-focus-left-quick", "Super+Left", false, |wm| {
+    // Tiling keys. Super+arrows stay on this monitor: focus stops at the end
+    // of the row. Ctrl adds force: at the end of the row it breaks through to
+    // the monitor beside (by where the outputs are placed), and up/down switch
+    // workspaces. Shift carries the focused window along.
+    // Keyboard focus takes the cursor to the window it lands on (Hyprland's
+    // warp); `false` leaves the cursor where it is.
+    ipc.wm.with(|wm| wm.warp_cursor_on_keyboard_focus = true);
+    bind("tile-focus-left", "Super+Left", false, |wm| {
         wm.focus_tile(-1)
     });
-    bind("tile-focus-right-quick", "Super+Right", false, |wm| {
+    bind("tile-focus-right", "Super+Right", false, |wm| {
         wm.focus_tile(1)
     });
-    bind("tile-focus-left", "Super+Ctrl+Left", false, |wm| {
-        wm.focus_tile(-1)
-    });
-    bind("tile-focus-right", "Super+Ctrl+Right", false, |wm| {
-        wm.focus_tile(1)
-    });
+    bind(
+        "tile-focus-left-or-monitor",
+        "Super+Ctrl+Left",
+        false,
+        |wm| wm.focus_tile_or_monitor(-1),
+    );
+    bind(
+        "tile-focus-right-or-monitor",
+        "Super+Ctrl+Right",
+        false,
+        |wm| wm.focus_tile_or_monitor(1),
+    );
     bind("tile-move-left", "Super+Shift+Left", true, |wm| {
         wm.move_focused_tile(-1)
     });
     bind("tile-move-right", "Super+Shift+Right", true, |wm| {
         wm.move_focused_tile(1)
     });
+    bind(
+        "tile-move-left-or-monitor",
+        "Super+Ctrl+Shift+Left",
+        true,
+        |wm| wm.move_focused_tile_or_monitor(-1),
+    );
+    bind(
+        "tile-move-right-or-monitor",
+        "Super+Ctrl+Shift+Right",
+        true,
+        |wm| wm.move_focused_tile_or_monitor(1),
+    );
     bind("window-move-workspace-prev", "Super+Shift+Up", true, |wm| {
         wm.move_focused_window_to_workspace(-1)
     });
@@ -651,10 +676,10 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
         |wm| wm.move_focused_window_to_workspace(1),
     );
     bind("workspace-prev", "Super+Ctrl+Up", true, |wm| {
-        wm.switch_workspace(-1)
+        wm.switch_workspace_by_key(-1)
     });
     bind("workspace-next", "Super+Ctrl+Down", true, |wm| {
-        wm.switch_workspace(1)
+        wm.switch_workspace_by_key(1)
     });
 
     let fps_counter = Rc::new(std::cell::Cell::new(false));
@@ -1549,7 +1574,10 @@ mod tests {
         for binding in [
             "tile-focus-left",
             "tile-focus-right",
+            "tile-focus-left-or-monitor",
+            "tile-focus-right-or-monitor",
             "tile-move-left",
+            "tile-move-right-or-monitor",
             "workspace-next",
             "workspace-prev",
         ] {

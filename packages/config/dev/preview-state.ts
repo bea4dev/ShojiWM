@@ -14,7 +14,7 @@ export const PREVIEW = {
    * "switcher" (opens the window switcher), "drag" (moves the focused window
    * around for `dragSeconds`, to profile with), "drag-all" (moves every
    * window, like a tiled workspace scrolling), "focus-cycle" (moves the tile
-   * focus back and forth, like Super+Ctrl+Left/Right), "switcher-cycle"
+   * focus back and forth, like Super+Left/Right), "switcher-cycle"
    * (opens the switcher and flips it for `dragSeconds`), or "".
    */
   action: "",
