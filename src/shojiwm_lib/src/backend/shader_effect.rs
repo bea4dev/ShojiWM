@@ -4406,30 +4406,6 @@ pub fn backdrop_shader_element_with_geometry(
     })
 }
 
-pub fn apply_effect_pipeline(
-    renderer: &mut GlesRenderer,
-    texture: GlesTexture,
-    xray_texture: Option<GlesTexture>,
-    size: (i32, i32),
-    sample_region: Option<Rectangle<f64, Buffer>>,
-    output_size: Option<(i32, i32)>,
-    effect: &CompiledEffect,
-    frame: EffectFrame,
-) -> Result<GlesTexture, ShaderEffectError> {
-    apply_effect_pipeline_with_cache(
-        renderer,
-        texture,
-        xray_texture,
-        size,
-        sample_region,
-        output_size,
-        effect,
-        frame,
-        None,
-        BackdropFinishMode::Materialize,
-    )
-}
-
 pub fn apply_effect_pipeline_cached_for_key(
     renderer: &mut GlesRenderer,
     cache_key: String,
@@ -7258,6 +7234,99 @@ mod frame_rect_tests {
         assert!(close(u, 0.0), "left of the frame: {u}");
         let (u, _) = pixel(90, 20);
         assert!(close(u, 1.0), "right of the frame: {u}");
+    }
+
+    /// An input smaller than the canvas is aligned into a target of the pipeline's pool: the
+    /// next run gets the same texture back instead of a new one per frame (whose deletion
+    /// stalls the CPU on NVIDIA), without anything of the previous run left in it, and a
+    /// second alignment in the same run does not draw over the first.
+    #[test]
+    fn aligned_inputs_reuse_a_cleared_pool_target() {
+        use smithay::backend::renderer::ImportMem;
+
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let canvas = (16, 16);
+        let solid = |renderer: &mut GlesRenderer, rgba: [u8; 4], size: (i32, i32)| {
+            let pixels = rgba.repeat((size.0 * size.1) as usize);
+            renderer
+                .import_memory(&pixels, Fourcc::Abgr8888, size.into(), false)
+                .unwrap()
+        };
+        let pixels = |renderer: &mut GlesRenderer, texture: &GlesTexture| {
+            let mapping = renderer
+                .copy_texture(
+                    texture,
+                    Rectangle::from_size(canvas.into()),
+                    Fourcc::Abgr8888,
+                )
+                .unwrap();
+            renderer.map_texture(&mapping).unwrap().to_vec()
+        };
+        let pixel = |bytes: &[u8], x: i32, y: i32| {
+            let offset = ((y * canvas.0 + x) * 4) as usize;
+            [
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ]
+        };
+        let red = solid(&mut renderer, [255, 0, 0, 255], (16, 15));
+        let green = solid(&mut renderer, [0, 255, 0, 255], (4, 4));
+        let mut cache = EffectPipelineCache::default();
+
+        cache.begin_frame();
+        let first = align_effect_input_texture(
+            &mut renderer,
+            red,
+            canvas,
+            Rectangle::from_size((16, 15).into()),
+            Some(&mut cache),
+        )
+        .unwrap();
+        assert_eq!(
+            pixel(&pixels(&mut renderer, &first), 0, 0),
+            [255, 0, 0, 255]
+        );
+        let first_id = first.tex_id();
+        drop(first);
+
+        cache.begin_frame();
+        let second = align_effect_input_texture(
+            &mut renderer,
+            green.clone(),
+            canvas,
+            Rectangle::new((8, 8).into(), (4, 4).into()),
+            Some(&mut cache),
+        )
+        .unwrap();
+        assert_eq!(second.tex_id(), first_id, "the next run reuses the target");
+        let bytes = pixels(&mut renderer, &second);
+        assert_eq!(pixel(&bytes, 9, 9), [0, 255, 0, 255]);
+        assert_eq!(
+            pixel(&bytes, 0, 0),
+            [0, 0, 0, 0],
+            "left over from the last run"
+        );
+        assert_eq!(
+            pixel(&bytes, 15, 7),
+            [0, 0, 0, 0],
+            "left over from the last run"
+        );
+
+        let third = align_effect_input_texture(
+            &mut renderer,
+            green,
+            canvas,
+            Rectangle::from_size((4, 4).into()),
+            Some(&mut cache),
+        )
+        .unwrap();
+        assert_ne!(third.tex_id(), second.tex_id());
+        assert_eq!(pixel(&pixels(&mut renderer, &second), 1, 1), [0, 0, 0, 0]);
     }
 
     /// The `*_phy_px` names and their former `*_px` aliases carry the same values.
