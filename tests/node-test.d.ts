@@ -13,6 +13,13 @@ declare module "node:test" {
   export function test(name: string, fn: TestFn): Promise<void>;
   export function beforeEach(fn: HookFn): void;
   export function afterEach(fn: HookFn): void;
+  export const mock: {
+    timers: {
+      enable(options: { apis: ("setTimeout" | "setInterval" | "Date")[]; now?: number }): void;
+      tick(milliseconds: number): void;
+      reset(): void;
+    };
+  };
 }
 
 declare module "node:assert/strict" {

@@ -85,6 +85,7 @@ fn output(name: &str) -> WaylandOutputSnapshot {
         hdr_supported: false,
         hdr_capabilities: None,
         hdr: None,
+        vrr_supported: false,
         hdmi: None,
     }
 }

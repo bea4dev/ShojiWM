@@ -27,6 +27,7 @@ const OUTPUT: OutputStateSnapshot = {
   scale: 1,
   availableModes: [],
   hdrSupported: false,
+  vrrSupported: false,
 };
 
 let wm: HybridWindowManager;

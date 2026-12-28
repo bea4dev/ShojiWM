@@ -626,6 +626,8 @@ pub struct WaylandOutputSnapshot {
     /// The HDR10 signal the output is driven with right now. `None` while it
     /// runs SDR, which includes an `hdr` config the display cannot honour.
     pub hdr: Option<HdrStateSnapshot>,
+    /// The monitor takes a variable refresh rate, which `vrr` turns on.
+    pub vrr_supported: bool,
     /// Link capability for HDMI connectors, so a config UI can tell which
     /// modes are actually reachable at a given bit depth. `None` for non-HDMI
     /// outputs and for sinks that publish no vendor block.

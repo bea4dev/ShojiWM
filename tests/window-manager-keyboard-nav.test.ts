@@ -34,6 +34,7 @@ function output(
     scale: 1,
     availableModes: [],
     hdrSupported: false,
+    vrrSupported: false,
   };
 }
 

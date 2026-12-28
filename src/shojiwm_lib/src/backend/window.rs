@@ -395,7 +395,9 @@ fn region_bounds_within_layer(
 pub fn layer_surfaces_for_output(
     output: &smithay::output::Output,
 ) -> (Vec<LayerSurface>, Vec<LayerSurface>) {
-    let map = layer_map_for_output(output);
+    // A mirror shows the layers of its source.
+    let output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&output);
     let ordered = |layers: &[WlrLayer]| -> Vec<LayerSurface> {
         layers
             .iter()
@@ -413,7 +415,9 @@ pub fn layer_surfaces_on(
     output: &smithay::output::Output,
     kinds: &[WlrLayer],
 ) -> Vec<LayerSurface> {
-    let map = layer_map_for_output(output);
+    // A mirror shows the layers of its source.
+    let output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&output);
     kinds
         .iter()
         .flat_map(|layer| map.layers_on(*layer).rev().cloned())
@@ -465,7 +469,9 @@ where
     R: Renderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let map = layer_map_for_output(output);
+    // A mirror shows the layers of its source.
+    let output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&output);
     map.layer_geometry(layer_surface)
         .map(|geo| (geo.loc - layer_surface.geometry().loc, layer_surface))
         .into_iter()
@@ -515,7 +521,9 @@ where
     R: Renderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let map = layer_map_for_output(output);
+    // A mirror shows the layers of its source.
+    let output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&output);
     map.layer_geometry(layer_surface)
         .map(|geo| (geo.loc - layer_surface.geometry().loc, layer_surface))
         .into_iter()
@@ -595,7 +603,9 @@ where
     R: Renderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let map = layer_map_for_output(output);
+    // A mirror shows the layers of its source.
+    let output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&output);
     let Some(geo) = map.layer_geometry(layer_surface) else {
         return Vec::new();
     };

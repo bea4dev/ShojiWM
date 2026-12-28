@@ -23,6 +23,7 @@
     "test:screencast": "node --import tsx --test tests/screencast.test.ts",
     "test:scene3d-optimize": "node --import tsx --test tests/scene3d-optimize.test.ts",
     "test:solid-style": "node --import tsx --test tests/solid-style.test.ts",
+    "test:displays": "node --import tsx --test tests/displays.test.ts",
     "test:overview": "node --import tsx --test tests/overview.test.ts"
   },
   "devDependencies": {

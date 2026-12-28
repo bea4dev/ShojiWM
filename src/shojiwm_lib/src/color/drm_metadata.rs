@@ -99,6 +99,12 @@ pub(crate) fn find_object_property(
     None
 }
 
+/// Whether the connector reports `vrr_capable`, i.e. its monitor takes a
+/// variable refresh rate.
+pub fn read_vrr_capable(device: &impl ControlDevice, conn: &connector::Info) -> bool {
+    find_connector_property(device, conn, "vrr_capable").is_some_and(|(_, value)| value != 0)
+}
+
 /// Read the connector's EDID blob and extract the CTA-861-G HDR static
 /// metadata data block, if the display has one.
 pub fn read_edid_hdr(

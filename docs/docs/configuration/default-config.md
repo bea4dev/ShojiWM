@@ -238,6 +238,12 @@ default config are the maintainer's hardware. You will almost certainly want to
 adjust these for your own monitors — see [Outputs](./outputs.md).
 :::
 
+These are the defaults. The display settings of the shell (shoji-bar-4) go over
+them: resolution, refresh rate, scale, rotation, arrangement, mirroring, HDR,
+variable refresh rate and which monitors are used, sent over the IPC socket
+(`displays.*`, in `src/displays.ts`). A change that is being tried goes back by
+itself unless it is confirmed in time, also when the shell is gone. A shell that doesn't use this leaves the defaults as they are.
+
 ## Input
 
 Defaults applied by `input.configure`:

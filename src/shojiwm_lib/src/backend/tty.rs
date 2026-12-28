@@ -1279,6 +1279,8 @@ struct SurfaceData {
     /// soon as it is committed, but no sooner than a refresh period after the previous one
     /// (see [`commit_deadline`]).
     vrr: bool,
+    /// The connector reports `vrr_capable`: the monitor takes a variable refresh rate.
+    vrr_capable: bool,
     /// A rendered frame held back until the commit deadline (see
     /// [`DeferredSubmit`]). While this is `Some`, `frame_pending` and
     /// `WaitingForVBlank` are already set as if the frame had been committed,
@@ -2192,6 +2194,7 @@ impl SurfaceData {
             cursor_margin_window_commits: 0,
             cursor_margin_window_misses: 0,
             vrr: false,
+            vrr_capable: false,
             deferred_submit: None,
             deferred_submit_generation: 0,
             ahead_submit: None,
@@ -3641,7 +3644,9 @@ fn collect_client_buffers_for_hold(
             window.with_surfaces(|_, states| hold(states));
         }
     }
-    for layer in layer_map_for_output(output).layers() {
+    // A mirror shows the layers of its source.
+    let layer_output = crate::output_mirror::content_output(output);
+    for layer in layer_map_for_output(&layer_output).layers() {
         layer.with_surfaces(|_, states| hold(states));
     }
     // The same test `render_surface` uses before drawing a client cursor; nothing is dispatched
@@ -4923,7 +4928,8 @@ fn finish_processed_outputs(state: &mut ShojiWM, processed_outputs: &[String]) {
             std::collections::HashMap::new();
         for output in state.space.outputs() {
             let output_name = output.name();
-            let map = smithay::desktop::layer_map_for_output(output);
+            let layer_output = crate::output_mirror::content_output(output);
+            let map = smithay::desktop::layer_map_for_output(&layer_output);
             for layer in map
                 .layers()
                 .filter(|layer| crate::backend::window::layer_surface_is_mapped(layer))
@@ -9484,7 +9490,8 @@ fn layer_surface_logical_rect(
     output: &Output,
     layer_surface: &smithay::desktop::LayerSurface,
 ) -> Option<crate::ssd::LogicalRect> {
-    let map = layer_map_for_output(output);
+    let layer_output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&layer_output);
     let geometry = map.layer_geometry(layer_surface)?;
     let output_location = output.current_location();
     Some(crate::ssd::LogicalRect::new(
@@ -10888,7 +10895,8 @@ fn protocol_background_effect_rects_for_layer(
     let Some(region) = blur_region else {
         return Vec::new();
     };
-    let map = layer_map_for_output(output);
+    let layer_output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&layer_output);
     let Some(layer_geo) = map.layer_geometry(layer_surface) else {
         return Vec::new();
     };
@@ -11030,7 +11038,8 @@ fn hash_layer_scene_contributors(
     layers: &[smithay::desktop::LayerSurface],
     effect_rect: crate::ssd::LogicalRect,
 ) {
-    let map = layer_map_for_output(output);
+    let layer_output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&layer_output);
     let output_loc = output.current_location();
     for layer in layers {
         let Some(geo) = map.layer_geometry(layer) else {
@@ -12246,7 +12255,8 @@ fn upper_layer_scene_elements(
         crate::backend::shader_effect::WindowEffectElementState,
     >,
 ) -> Result<Vec<TtyRenderElements>, Box<dyn std::error::Error>> {
-    let map = layer_map_for_output(output);
+    let layer_output = crate::output_mirror::content_output(output);
+    let map = layer_map_for_output(&layer_output);
     let upper_layers: Vec<_> = layer_kinds
         .iter()
         .flat_map(|layer| map.layers_on(*layer).rev().cloned())
@@ -14253,7 +14263,7 @@ fn connector_connected(
         supports_async_flip,
         "tty surface async page-flip (tearing) capability"
     );
-    let surface = SurfaceData::new(
+    let mut surface = SurfaceData::new(
         output.clone(),
         SurfaceTarget::Drm(drm_output),
         connector.modes().to_vec(),
@@ -14261,6 +14271,10 @@ fn connector_connected(
         frame_duration,
         supports_async_flip,
         cross_gpu,
+    );
+    surface.vrr_capable = crate::color::drm_metadata::read_vrr_capable(
+        backend.drm_output_manager.device(),
+        &connector,
     );
     backend.surfaces.insert(crtc, surface);
     debug!(?node, ?crtc, "stored tty surface");
@@ -14398,12 +14412,14 @@ pub fn device_changed(
                 connector,
                 crtc: Some(crtc),
             } => {
-                if let Some(surface) = state
-                    .tty_backends
-                    .get_mut(&node)
-                    .and_then(|backend| backend.surfaces.get_mut(&crtc))
+                if let Some(backend) = state.tty_backends.get_mut(&node)
+                    && let Some(surface) = backend.surfaces.get_mut(&crtc)
                 {
                     surface.available_modes = connector.modes().to_vec();
+                    surface.vrr_capable = crate::color::drm_metadata::read_vrr_capable(
+                        backend.drm_output_manager.device(),
+                        &connector,
+                    );
                 }
                 state.apply_runtime_display_configuration();
                 changed = true;
@@ -14548,6 +14564,15 @@ pub fn tty_output_available_mode_clocks(
         }
     }
     None
+}
+
+/// Whether the monitor of `output_name` takes a variable refresh rate.
+pub fn tty_output_vrr_capable(state: &crate::state::ShojiWM, output_name: &str) -> bool {
+    state
+        .tty_backends
+        .values()
+        .flat_map(|backend| backend.surfaces.values())
+        .any(|surface| surface.vrr_capable && surface.output.name() == output_name)
 }
 
 pub fn tty_output_available_modes(

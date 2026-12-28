@@ -1775,6 +1775,13 @@ export interface OutputStateSnapshot {
    */
   hdr?: HdrStateInfo;
   /**
+   * The monitor takes a variable refresh rate (its connector reports
+   * `vrr_capable`), which `vrr: true` turns on.
+   * モニターが可変リフレッシュレートに対応しているか（コネクターが `vrr_capable`
+   * を示すか）。`vrr: true` で有効になります。
+   */
+  vrrSupported?: boolean;
+  /**
    * Link capability for HDMI connectors. Absent for non-HDMI outputs and for
    * sinks publishing no vendor block.
    *
@@ -1795,6 +1802,7 @@ export interface OutputInfo extends OutputStateSnapshot {
   transform: OutputTransform;
   subpixel: OutputSubpixel;
   detectedSubpixel: OutputSubpixel;
+  vrrSupported: boolean;
 }
 
 export interface OutputConfigureContext {

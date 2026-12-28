@@ -9371,6 +9371,7 @@ COMPOSITOR.window.composition = () => <Box />;
             hdr_supported: false,
             hdr_capabilities: None,
             hdr: None,
+            vrr_supported: false,
             hdmi: None,
             position: OutputPositionSnapshot { x: 0, y: 0 },
             scale: 1.0,

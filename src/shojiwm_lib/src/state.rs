@@ -930,9 +930,10 @@ impl ShojiWM {
         }
     }
 
+    /// A mirror is locked with its source, whose lock surface it shows.
     pub fn session_lock_surface_for_output(&self, output: &Output) -> Option<LockSurface> {
         self.session_lock_surfaces
-            .get(output.name().as_str())
+            .get(crate::output_mirror::content_output(output).name().as_str())
             .cloned()
     }
 
@@ -1090,7 +1091,8 @@ impl ShojiWM {
     }
 
     pub fn configure_session_lock_surfaces(&self) {
-        for output in self.space.outputs() {
+        let outputs = self.space.outputs();
+        for output in outputs.filter(|output| crate::output_mirror::source(output).is_none()) {
             self.configure_session_lock_surface_for_output(output);
         }
     }
@@ -3772,6 +3774,7 @@ impl ShojiWM {
                                 }),
                                 crate::color::OutputColorMode::Sdr => None,
                             }),
+                        vrr_supported: crate::backend::tty::tty_output_vrr_capable(self, &name),
                         hdmi: self
                             .output_color
                             .get(&name)
@@ -4076,6 +4079,9 @@ impl ShojiWM {
             }
         }
 
+        for output in &outputs {
+            crate::output_mirror::set_source(output, None);
+        }
         for output in disabled_outputs {
             let name = output.name();
             self.space.unmap_output(&output);
@@ -4153,6 +4159,12 @@ impl ShojiWM {
                 self.space.unmap_output(&output);
                 continue;
             };
+            let source_output = self
+                .space
+                .outputs()
+                .find(|candidate| candidate.name() == source_name)
+                .cloned();
+            crate::output_mirror::set_source(&output, source_output.as_ref());
             let source_mode = target_modes.get(&source_name).and_then(|mode| *mode);
             let target_mode = source_mode
                 .and_then(|mode| self.resolve_runtime_output_mirror_mode(&output, mode))
@@ -4177,7 +4189,13 @@ impl ShojiWM {
                 target_scale,
                 Some(source_position),
             );
-            self.create_output_global(&output);
+            // What is on it is the source's: clients have nothing to put there.
+            if self.runtime_output_globals.contains_key(&name) {
+                self.remove_output_global(&output);
+            }
+            // After the outputs of the desktop, so that whoever looks for the
+            // output at a point or of a window finds the source first.
+            self.space.unmap_output(&output);
             self.space.map_output(&output, source_position);
         }
 

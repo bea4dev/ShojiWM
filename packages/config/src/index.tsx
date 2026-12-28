@@ -22,6 +22,7 @@ import {
 import { createWindowGrid } from "./window-grid";
 import { createFlip3D } from "./flip-3d";
 import { createOverview } from "./overview";
+import { installDisplaySettings, type DisplaySettings } from "./displays";
 import { installDragAndDrop } from "./drag-and-drop";
 import { bindLidPolicy } from "./lid-policy";
 import { createWindowComposition, windowStackOrder } from "./window-composition";
@@ -130,12 +131,14 @@ const backdropFade = () =>
   });
 const HOT_RELOAD_WINDOW_MANAGER_STATE = "config.hybrid-window-manager";
 const HOT_RELOAD_THEME = "config.md3e-theme";
+const HOT_RELOAD_DISPLAYS = "config.display-settings";
 
 COMPOSITOR.onDisable((event) => {
   if (event.isReloading) {
     const snapshot = HYBRID_WINDOW_MANAGER.snapshot();
     event.persist(HOT_RELOAD_WINDOW_MANAGER_STATE, snapshot);
     event.persist(HOT_RELOAD_THEME, currentScheme.peek());
+    event.persist(HOT_RELOAD_DISPLAYS, DISPLAY_SETTINGS.snapshot());
   }
   HYBRID_WINDOW_MANAGER.dispose();
 });
@@ -146,6 +149,7 @@ COMPOSITOR.onEnable((event) => {
     if (theme) {
       setTheme(theme);
     }
+    DISPLAY_SETTINGS.restore(event.restore<DisplaySettings>(HOT_RELOAD_DISPLAYS));
     const snapshot = event.restore<
       ReturnType<typeof HYBRID_WINDOW_MANAGER.snapshot>
     >(HOT_RELOAD_WINDOW_MANAGER_STATE);
@@ -165,8 +169,13 @@ COMPOSITOR.onEnable((event) => {
 //   windows.activate         { windowId: string }                  (command)
 //   dock.proximity           { monitor: string, inside: bool }    (broadcast)
 //   theme.set                { dark, primary, surface, ... }       (command)
+//   displays.*               the display settings, see ./displays.ts
 // ---------------------------------------------------------------------------
 const WORKSPACE_IPC = createIpcServer();
+
+// Display settings changed in the shell, laid over the ones of
+// `COMPOSITOR.output.configure` below, which stay the defaults (./displays.ts).
+const DISPLAY_SETTINGS = installDisplaySettings(WORKSPACE_IPC);
 let lastWorkspacesJson = "";
 let workspaceBroadcastQueued = false;
 
@@ -383,6 +392,7 @@ HYBRID_WINDOW_MANAGER.setWorkspaceChangeBroadcaster(() => {
 });
 
 COMPOSITOR.onDisable(() => {
+  DISPLAY_SETTINGS.dispose();
   WORKSPACE_IPC.close();
 });
 
@@ -631,7 +641,8 @@ COMPOSITOR.output.configure((context) => {
     display["eDP-2"] = { mode: "disabled" };
   }
 
-  return display;
+  // What was chosen in the shell's display settings goes over all this.
+  return DISPLAY_SETTINGS.overlay(display, context.connected);
 });
 
 COMPOSITOR.input.configure((input, _context) => {
@@ -857,6 +868,7 @@ COMPOSITOR.event.onGestureSwipe((event) => {
 
 COMPOSITOR.event.onOutputChange((event) => {
   HYBRID_WINDOW_MANAGER.onOutputChange(event);
+  DISPLAY_SETTINGS.outputsChanged();
   scheduleWorkspaceBroadcast();
 });
 

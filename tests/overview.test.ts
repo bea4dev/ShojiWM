@@ -111,6 +111,7 @@ function setup(placed = DESKTOP) {
       scale: 1,
       availableModes: [],
       hdrSupported: false,
+      vrrSupported: false,
     },
   });
   const wm = new HybridWindowManager((window) => window.position);
