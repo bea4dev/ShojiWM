@@ -230,6 +230,12 @@ const SNAP_EDGE_PX = 16;
 const SNAP_CORNER_PX = 140;
 const SNAP_GAP_PX = 8;
 
+// A floating window let go of with its title bar out of reach (under a bar,
+// below the bottom of the screen) is moved back: the whole height of its title
+// bar inside the usable area of a monitor, and this much of its width.
+const DROP_REACHABLE_HEIGHT_PX = FRAME.titleBar;
+const DROP_REACHABLE_WIDTH_PX = 96;
+
 /** Monitor-local logical rect (relative to the monitor origin) for the bar. */
 export interface SnapPreviewRect {
   x: number;
@@ -1203,8 +1209,18 @@ export class HybridWindowManager {
       this.isGrabbing = false;
       const snapped = this.finishFloatingDragSnap(event, workspace);
       if (!snapped) {
+        const dropRect = this.reachableDropRect(event, event.currentRect);
         stopRectAnimation(window, WINDOW_STATE_RECT);
         window.state[WINDOW_STATE_RECT].set(event.currentRect);
+        if (dropRect !== event.currentRect) {
+          playRectAnimation(
+            window,
+            WINDOW_STATE_RECT,
+            dropRect,
+            WINDOW_MANAGEMENT_EASING,
+            WINDOW_MANAGEMENT_ANIMATION_DURATION,
+          );
+        }
       }
       this.applyWorkspaceStackPolicy(workspace);
       return;
@@ -1391,9 +1407,19 @@ export class HybridWindowManager {
     if (event.phase === "end" || event.phase === "cancel") {
       const snapped = this.finishFloatingDragSnap(event, drag.workspace);
       if (!snapped) {
+        const dropRect = this.reachableDropRect(event, nextRect);
         stopRectAnimation(window, WINDOW_STATE_RECT);
         window.state[WINDOW_STATE_RECT].set(nextRect);
-        drag.workspace.syncFloatingWindowRect(window, nextRect);
+        if (dropRect !== nextRect) {
+          playRectAnimation(
+            window,
+            WINDOW_STATE_RECT,
+            dropRect,
+            WINDOW_MANAGEMENT_EASING,
+            WINDOW_MANAGEMENT_ANIMATION_DURATION,
+          );
+        }
+        drag.workspace.syncFloatingWindowRect(window, dropRect);
       }
       this.applyWorkspaceStackPolicy(drag.workspace);
       this.floatingDrag = null;
@@ -3942,6 +3968,68 @@ export class HybridWindowManager {
     });
   }
 
+  /** The monitor under the pointer of a drag. */
+  private dragMonitor(event: WindowMoveEvent): string | null {
+    return event.outputName &&
+      COMPOSITOR.output.list.includes(event.outputName)
+      ? event.outputName
+      : this.currentMonitor;
+  }
+
+  /**
+   * Where a floating window let go of at `rect` is left: `rect` itself while
+   * its title bar can be grabbed on some monitor (the whole bar height, and
+   * DROP_REACHABLE_WIDTH_PX of it, inside that monitor's usable area, so not
+   * under a bar), else `rect` moved the least way onto the usable area of the
+   * monitor under the pointer. A title bar across two monitors is reachable
+   * where either holds enough of it.
+   */
+  private reachableDropRect(
+    event: WindowMoveEvent,
+    rect: ManagedWindowRect,
+  ): ManagedWindowRect {
+    const x = read(rect.x);
+    const y = read(rect.y);
+    const width = read(rect.width);
+    const reachWidth = Math.min(DROP_REACHABLE_WIDTH_PX, width);
+    const usableOf = (monitor: string) =>
+      COMPOSITOR.layer.usableArea(monitor) ?? this.monitorFullRect(monitor);
+
+    for (const monitor of COMPOSITOR.output.list) {
+      const usable = usableOf(monitor);
+      if (!usable) {
+        continue;
+      }
+      const ux = read(usable.x);
+      const uy = read(usable.y);
+      const shownWidth =
+        Math.min(x + width, ux + read(usable.width)) - Math.max(x, ux);
+      const inside =
+        y >= uy && y + DROP_REACHABLE_HEIGHT_PX <= uy + read(usable.height);
+      if (inside && shownWidth >= reachWidth) {
+        return rect;
+      }
+    }
+
+    const monitor = this.dragMonitor(event);
+    const usable = monitor ? usableOf(monitor) : null;
+    if (!usable) {
+      return rect;
+    }
+    const ux = read(usable.x);
+    const uy = read(usable.y);
+    const uw = read(usable.width);
+    const uh = read(usable.height);
+    const clamp = (value: number, min: number, max: number) =>
+      Math.min(Math.max(value, min), Math.max(min, max));
+    const nextX = clamp(x, ux + reachWidth - width, ux + uw - reachWidth);
+    const nextY = clamp(y, uy, uy + uh - DROP_REACHABLE_HEIGHT_PX);
+    if (nextX === x && nextY === y) {
+      return rect;
+    }
+    return { x: nextX, y: nextY, width, height: read(rect.height) };
+  }
+
   /** Update the floating-drag snap candidate + preview during a move. */
   private updateFloatingDragSnap(event: WindowMoveEvent) {
     if (event.modifiers.shift) {
@@ -3956,10 +4044,7 @@ export class HybridWindowManager {
       return;
     }
 
-    const monitor =
-      event.outputName && COMPOSITOR.output.list.includes(event.outputName)
-        ? event.outputName
-        : this.currentMonitor;
+    const monitor = this.dragMonitor(event);
     const zone = monitor
       ? this.floatingSnapZoneAt(
           monitor,

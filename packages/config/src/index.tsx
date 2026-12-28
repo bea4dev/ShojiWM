@@ -22,6 +22,7 @@ import {
 import { createWindowGrid } from "./window-grid";
 import { createFlip3D } from "./flip-3d";
 import { createOverview } from "./overview";
+import { createSnapPreview } from "./snap-preview";
 import { installDisplaySettings, type DisplaySettings } from "./displays";
 import { installDragAndDrop } from "./drag-and-drop";
 import { bindLidPolicy } from "./lid-policy";
@@ -113,8 +114,15 @@ const OVERVIEW = createOverview({
 // it comes over a surface of its own, and shoji-bar-4 gets its shelf ready on
 // its bar. Shells that don't know `dnd.changed` pass over it.
 installDragAndDrop((state) => WORKSPACE_IPC.broadcast("dnd.changed", state));
+
+// Where a dragged window will land (./snap-preview.tsx), drawn here so it
+// shows whichever shell runs.
+const SNAP_PREVIEW = createSnapPreview();
+
 COMPOSITOR.rendering.composition = (output) =>
-  OVERVIEW.compose(output) ?? WINDOW_SWITCHER.compose(output) ?? <DefaultComposition />;
+  OVERVIEW.compose(output) ??
+  WINDOW_SWITCHER.compose(output) ??
+  SNAP_PREVIEW.compose(output) ?? <DefaultComposition />;
 
 // The switcher and the overview draw windows into textures of their own, where
 // there is no backdrop to blur. Window backdrop effects end with this stage so
@@ -374,8 +382,9 @@ function updateDockProximity(monitor: string, inside: boolean) {
   WORKSPACE_IPC.broadcast("dock.proximity", { monitor, inside });
 }
 
-// Snap-zone preview: broadcast the active snap rect (floating edge zones, or the
-// opened tiling slot) to the bar, which renders the rounded preview overlay.
+// Snap-zone preview: the active snap rect (floating edge zones, or the opened
+// tiling slot), drawn by SNAP_PREVIEW and also sent to shells that want to
+// draw their own:
 //   snap.preview  { monitor, rect: {x,y,w,h} | null, kind: "floating"|"tiling" }
 let lastSnapJson = "";
 HYBRID_WINDOW_MANAGER.setSnapPreviewBroadcaster((preview) => {
@@ -384,6 +393,7 @@ HYBRID_WINDOW_MANAGER.setSnapPreviewBroadcaster((preview) => {
     return;
   }
   lastSnapJson = json;
+  SNAP_PREVIEW.update(preview);
   WORKSPACE_IPC.broadcast("snap.preview", preview);
 });
 

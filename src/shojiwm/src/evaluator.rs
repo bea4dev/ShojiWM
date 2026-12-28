@@ -5379,6 +5379,176 @@ COMPOSITOR.rendering.surfacePolicy = () => ({ opaqueRegion: "ignore" });
         );
     }
 
+    /// The real config on one 1920x1080 output, with one focused floating
+    /// 800x600 window "0xa".
+    fn floating_drag_evaluator() -> EmbeddedDecorationEvaluator {
+        let evaluator = real_config_evaluator();
+        let mut display_state = std::collections::BTreeMap::new();
+        display_state.insert("TEST-1".to_string(), test_output_snapshot("TEST-1"));
+        evaluator.set_display_state(display_state);
+        evaluator
+            .lifecycle_enable("initial", None)
+            .expect("initial lifecycle should succeed");
+        let window = make_named_window("0xa", "org.gnome.TextEditor", false, false);
+        evaluator
+            .evaluate_window_preview(&window, 0)
+            .expect("preview should evaluate");
+        let focused = make_named_window("0xa", "org.gnome.TextEditor", true, false);
+        evaluator
+            .evaluate_window(&focused, 100)
+            .expect("evaluation should succeed");
+        evaluator
+    }
+
+    /// A client-side move of "0xa" that started with the pointer at (600, 210)
+    /// over the window at (200, 200), now with the pointer at `pointer`.
+    fn floating_drag(
+        evaluator: &EmbeddedDecorationEvaluator,
+        phase: shojiwm_lib::ssd::window_model::WindowMovePhaseSnapshot,
+        pointer: (f64, f64),
+        timestamp: u64,
+    ) {
+        use shojiwm_lib::ssd::window_model::{
+            PointerModifierStateSnapshot, WindowMoveSourceSnapshot, WindowResizePointSnapshot,
+        };
+        let (start_x, start_y) = (600.0, 210.0);
+        let (dx, dy) = (pointer.0 - start_x, pointer.1 - start_y);
+        let rect = |x: f64, y: f64| WindowPositionSnapshot {
+            x,
+            y,
+            width: 800.0,
+            height: 600.0,
+        };
+        let event = WindowMoveEventSnapshot {
+            source: WindowMoveSourceSnapshot::ClientCsd,
+            phase,
+            start_pointer: WindowResizePointSnapshot {
+                x: start_x,
+                y: start_y,
+            },
+            current_pointer: WindowResizePointSnapshot {
+                x: pointer.0,
+                y: pointer.1,
+            },
+            delta: WindowResizePointSnapshot { x: dx, y: dy },
+            start_rect: rect(200.0, 200.0),
+            current_rect: rect(200.0 + dx, 200.0 + dy),
+            output_name: Some("TEST-1".into()),
+            modifiers: PointerModifierStateSnapshot {
+                logo: false,
+                alt: false,
+                ctrl: false,
+                shift: false,
+            },
+            timestamp,
+        };
+        let invocation = evaluator
+            .window_move("0xa", &event, timestamp)
+            .expect("window move should evaluate");
+        assert!(invocation.invoked, "the config should handle window moves");
+    }
+
+    /// Runs the config's polls up to `until_ms`, a frame at a time.
+    fn run_frames(evaluator: &EmbeddedDecorationEvaluator, from_ms: u64, until_ms: u64) {
+        let outputs = vec!["TEST-1".to_string()];
+        for now in (from_ms..=until_ms).step_by(16) {
+            evaluator
+                .scheduler_tick(now as f64, Some("TEST-1"), &outputs)
+                .expect("scheduler tick should succeed");
+        }
+    }
+
+    /// Whether the last composition published for TEST-1 draws a solid fill;
+    /// `None` when none was published since the last call.
+    fn published_composition_has_solid(evaluator: &EmbeddedDecorationEvaluator) -> Option<bool> {
+        use shojiwm_lib::backend::composition::CompositionNode;
+        evaluator.forward_published_state();
+        published(evaluator, |message| match message {
+            HostMessage::OutputCompositions(compositions) => {
+                compositions.get("TEST-1").map(|plan| {
+                    plan.nodes
+                        .iter()
+                        .any(|node| matches!(node, CompositionNode::Solid { .. }))
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn managed_rect(evaluator: &EmbeddedDecorationEvaluator, now_ms: u64) -> (f64, f64, f64, f64) {
+        let rect = evaluator
+            .evaluate_cached_window("0xa", None, now_ms, false)
+            .expect("evaluation should succeed")
+            .managed_window
+            .rect
+            .expect("the window should have a managed rect");
+        (rect.x, rect.y, rect.width, rect.height)
+    }
+
+    #[test]
+    fn edge_drag_draws_snap_preview_until_dropped() {
+        use shojiwm_lib::ssd::window_model::WindowMovePhaseSnapshot as Phase;
+        let evaluator = floating_drag_evaluator();
+        floating_drag(&evaluator, Phase::Start, (600.0, 210.0), 1_000);
+        floating_drag(&evaluator, Phase::Update, (900.0, 400.0), 1_016);
+        run_frames(&evaluator, 1_016, 1_100);
+        assert_ne!(
+            published_composition_has_solid(&evaluator),
+            Some(true),
+            "no preview away from the edges"
+        );
+
+        // Left edge, halfway down: the left half.
+        floating_drag(&evaluator, Phase::Update, (1.0, 540.0), 1_116);
+        run_frames(&evaluator, 1_116, 1_400);
+        assert_eq!(
+            published_composition_has_solid(&evaluator),
+            Some(true),
+            "the left-half zone should be previewed in the composition"
+        );
+
+        floating_drag(&evaluator, Phase::End, (1.0, 540.0), 1_416);
+        run_frames(&evaluator, 1_416, 2_400);
+        assert_eq!(
+            published_composition_has_solid(&evaluator),
+            Some(false),
+            "the preview should be gone after the drop"
+        );
+        let (x, _, width, _) = managed_rect(&evaluator, 2_500);
+        assert!(
+            x < 100.0 && (900.0..1_000.0).contains(&width),
+            "the window should take the left half, got x={x} width={width}"
+        );
+    }
+
+    #[test]
+    fn window_dropped_below_the_screen_keeps_its_title_bar_reachable() {
+        use shojiwm_lib::ssd::window_model::WindowMovePhaseSnapshot as Phase;
+        let evaluator = floating_drag_evaluator();
+        floating_drag(&evaluator, Phase::Start, (600.0, 210.0), 1_000);
+        // Down to the bottom edge, away from the corners: the top of the
+        // window ends 10px above the bottom of the screen.
+        floating_drag(&evaluator, Phase::Update, (900.0, 1_079.0), 1_016);
+        floating_drag(&evaluator, Phase::End, (900.0, 1_079.0), 1_032);
+        run_frames(&evaluator, 1_032, 2_000);
+        let (x, y, _, _) = managed_rect(&evaluator, 2_100);
+        assert_eq!(x, 500.0, "only moved up, got x={x}");
+        assert!(
+            y <= 1_080.0 - 36.0,
+            "the whole title bar should be back on the screen, got y={y}"
+        );
+
+        // A drop with the title bar on the screen stays where it is.
+        floating_drag(&evaluator, Phase::Start, (600.0, 210.0), 3_000);
+        floating_drag(&evaluator, Phase::Update, (900.0, 700.0), 3_016);
+        floating_drag(&evaluator, Phase::End, (900.0, 700.0), 3_032);
+        run_frames(&evaluator, 3_032, 4_000);
+        assert_eq!(
+            managed_rect(&evaluator, 4_100),
+            (500.0, 690.0, 800.0, 600.0)
+        );
+    }
+
     fn activate_toggle_fixture(
         focused_at_activate: bool,
         source: shojiwm_lib::ssd::WindowActivateRequestSourceSnapshot,

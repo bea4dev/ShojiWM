@@ -168,6 +168,11 @@ const POINTER_REPICK_DELAY_MS: f64 = 50.0;
 const SNAP_EDGE_PX: f64 = 16.0;
 const SNAP_CORNER_PX: f64 = 140.0;
 const SNAP_GAP_PX: f64 = 8.0;
+// A floating window let go of with its title bar out of reach (under a bar,
+// below the bottom of the screen) is moved back: the whole height of its title
+// bar inside the usable area of a monitor, and this much of its width.
+const DROP_REACHABLE_HEIGHT_PX: f64 = TITLEBAR_HEIGHT;
+const DROP_REACHABLE_WIDTH_PX: f64 = 96.0;
 
 const OPEN_ANIMATION_CHANNEL: &str = "window.open";
 const CLOSE_ANIMATION_CHANNEL: &str = "window.close";
@@ -296,7 +301,7 @@ fn wall_clock_ms() -> f64 {
         .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0)
 }
 
-/// A snap preview for the bar, monitor-local.
+/// A snap preview (drawn by snap_preview.rs, also sent to shells), monitor-local.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapPreview {
     pub monitor: String,
@@ -1216,8 +1221,19 @@ impl HybridWindowManager {
         ) {
             self.is_grabbing = false;
             if !self.finish_floating_drag_snap(window, event, workspace) {
+                let rect: Rect = event.current_rect.into();
                 stop_rect_animation(window, &WINDOW_STATE_RECT);
-                set(window, &WINDOW_STATE_RECT, event.current_rect.into());
+                set(window, &WINDOW_STATE_RECT, rect);
+                let drop_rect = self.reachable_drop_rect(event, rect);
+                if drop_rect != rect {
+                    play_rect_animation(
+                        window,
+                        &WINDOW_STATE_RECT,
+                        drop_rect,
+                        WINDOW_MANAGEMENT_EASING,
+                        WINDOW_MANAGEMENT_ANIMATION_DURATION,
+                    );
+                }
             }
             self.apply_workspace_stack_policy(workspace);
             return;
@@ -1344,10 +1360,20 @@ impl HybridWindowManager {
                 .as_ref()
                 .map_or(workspace, |drag| drag.workspace);
             if !self.finish_floating_drag_snap(window, event, Some(drag_workspace)) {
+                let drop_rect = self.reachable_drop_rect(event, next_rect);
                 stop_rect_animation(window, &WINDOW_STATE_RECT);
                 set(window, &WINDOW_STATE_RECT, next_rect);
+                if drop_rect != next_rect {
+                    play_rect_animation(
+                        window,
+                        &WINDOW_STATE_RECT,
+                        drop_rect,
+                        WINDOW_MANAGEMENT_EASING,
+                        WINDOW_MANAGEMENT_ANIMATION_DURATION,
+                    );
+                }
                 self.ws(drag_workspace)
-                    .sync_floating_window_rect(window, next_rect);
+                    .sync_floating_window_rect(window, drop_rect);
             }
             self.apply_workspace_stack_policy(Some(drag_workspace));
             self.floating_drag = None;
@@ -3185,8 +3211,9 @@ impl HybridWindowManager {
 
     // ----------------------------------------------------------------------
     // Snap zones: Windows-style edge snapping for floating drags, plus the
-    // tiling drag slot preview. The bar draws the preview; this side picks
-    // the zone, broadcasts it and applies the snap on drop.
+    // tiling drag slot preview. This side picks the zone, broadcasts it (to
+    // snap_preview.rs, which draws it, and to shells) and applies the snap on
+    // drop.
     // ----------------------------------------------------------------------
 
     /// Usable area inset by the maximize padding: the base of snap rects.
@@ -3417,6 +3444,59 @@ impl HybridWindowManager {
         });
     }
 
+    /// The monitor under the pointer of a drag.
+    fn drag_monitor(&self, event: &WindowMoveEventSnapshot) -> String {
+        match event
+            .output_name
+            .as_ref()
+            .filter(|name| output_list().contains(name))
+        {
+            Some(name) => name.clone(),
+            None => self.current_monitor.clone(),
+        }
+    }
+
+    /// Where a floating window let go of at `rect` is left: `rect` itself
+    /// while its title bar can be grabbed on some monitor (the whole bar
+    /// height, and `DROP_REACHABLE_WIDTH_PX` of it, inside that monitor's
+    /// usable area, so not under a bar), else `rect` moved the least way onto
+    /// the usable area of the monitor under the pointer. A title bar across
+    /// two monitors is reachable where either holds enough of it.
+    fn reachable_drop_rect(&self, event: &WindowMoveEventSnapshot, rect: Rect) -> Rect {
+        let usable_of = |monitor: &str| {
+            COMPOSITOR
+                .layer
+                .usable_area(monitor)
+                .or_else(|| output_rect(monitor))
+        };
+        let reach_width = DROP_REACHABLE_WIDTH_PX.min(rect.width);
+        let reachable = output_list().iter().any(|monitor| {
+            usable_of(monitor).is_some_and(|usable| {
+                let shown_width = rect.right().min(usable.right()) - rect.x.max(usable.x);
+                rect.y >= usable.y
+                    && rect.y + DROP_REACHABLE_HEIGHT_PX <= usable.bottom()
+                    && shown_width >= reach_width
+            })
+        });
+        if reachable {
+            return rect;
+        }
+        let Some(usable) = usable_of(&self.drag_monitor(event)) else {
+            return rect;
+        };
+        let clamp_axis = |value: f64, min: f64, max: f64| value.min(max.max(min)).max(min);
+        Rect::new(
+            clamp_axis(
+                rect.x,
+                usable.x + reach_width - rect.width,
+                usable.right() - reach_width,
+            ),
+            clamp_axis(rect.y, usable.y, usable.bottom() - DROP_REACHABLE_HEIGHT_PX),
+            rect.width,
+            rect.height,
+        )
+    }
+
     fn update_floating_drag_snap(&mut self, window: Window, event: &WindowMoveEventSnapshot) {
         if event.modifiers.shift || event.phase == WindowMovePhaseSnapshot::Start {
             self.clear_floating_snap_preview();
@@ -3428,14 +3508,7 @@ impl HybridWindowManager {
         ) {
             return;
         }
-        let monitor = match event
-            .output_name
-            .as_ref()
-            .filter(|name| output_list().contains(name))
-        {
-            Some(name) => name.clone(),
-            None => self.current_monitor.clone(),
-        };
+        let monitor = self.drag_monitor(event);
         let zone = (!monitor.is_empty())
             .then(|| {
                 self.floating_snap_zone_at(
