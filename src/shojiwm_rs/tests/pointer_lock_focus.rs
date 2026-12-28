@@ -185,8 +185,41 @@ fn a_lock_follows_its_window_keyboard_focus() {
     assert_eq!(events(), ["locked", "unlocked", "locked"]);
 }
 
+/// Runs `test` on a thread of its own and ends the run when it has not
+/// finished within `limit`, so a compositor that hangs fails instead of
+/// stalling. The whole process goes: the hung thread keeps what it holds, and
+/// the next test to start a compositor would wait on it.
+fn within(limit: std::time::Duration, test: fn()) {
+    let (done, finished) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        test();
+        let _ = done.send(());
+    });
+    match finished.recv_timeout(limit) {
+        Ok(()) => thread.join().unwrap(),
+        // The test panicked: report its panic.
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(thread.join().unwrap_err())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            // Straight to stderr: the harness holds back `eprintln!` until
+            // the test ends, which this one never does.
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "the compositor hung for {limit:?}");
+            std::process::exit(101);
+        }
+    }
+}
+
 #[test]
 fn ending_a_popup_pointer_grab_over_parent_does_not_deadlock() {
+    within(
+        std::time::Duration::from_secs(30),
+        ending_a_popup_pointer_grab_over_parent,
+    );
+}
+
+fn ending_a_popup_pointer_grab_over_parent() {
     let mut session = common::Session::new(setup);
     let (_surface, parent) = session.map_toplevel_with_xdg_surface("app", 300, 200);
     session.state.refresh_window_decorations().unwrap();

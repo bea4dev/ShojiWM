@@ -104,6 +104,9 @@ impl SeatHandler for ShojiWM {
         self.schedule_redraw();
     }
 
+    /// Smithay can call this from inside the pointer's grab, with the pointer
+    /// locked: nothing here may ask the pointer or the keyboard anything
+    /// (`queue_pointer_constraint_sync`).
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let previous_owner = self.window_keyboard_focus_owner.clone();
         self.sync_window_keyboard_focus_from_surface(focused);
