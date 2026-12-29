@@ -1,7 +1,7 @@
 # !tyml @cargo/Cargo
 [package]
 name = "shojiwm_lib"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 edition = "2024"
 
 [dependencies]

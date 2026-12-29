@@ -22,8 +22,8 @@ use shojiwm_lib::ssd::{
     BackdropBlur, BlendMode, CompiledEffect, EffectAlphaMode, EffectDependency, EffectInput,
     EffectInvalidationPolicy, EffectOptimize, EffectOutsets, EffectRegion, EffectStage,
     EffectStateResizePolicy, EffectStateTexture, EffectStateTextureFormat, LowResolutionInput,
-    NoiseKind, NoiseStage, ShaderModule, ShaderStage as CompiledShaderStage, ShaderUniformValue,
-    WindowEffectConfig, WindowEffectSlot, WindowSourceInclude,
+    NoiseKind, NoiseStage, PartialRedraw, ShaderModule, ShaderStage as CompiledShaderStage,
+    ShaderUniformValue, WindowEffectConfig, WindowEffectSlot, WindowSourceInclude,
 };
 
 use crate::{
@@ -511,6 +511,15 @@ impl Effect {
         self
     }
 
+    /// Whether a change in the layer an effect samples with `layer_source()` redraws only that
+    /// part of the effect, and the damage padding around it (`optimize: { partialRedraw }`):
+    /// `true`, `false` or the default [`PartialRedraw::Auto`], where the rest is known to stay
+    /// the same.
+    pub fn partial_redraw(mut self, mode: impl Into<PartialRedraw>) -> Self {
+        self.optimize.partial_redraw = mode.into();
+        self
+    }
+
     pub fn stage(mut self, stage: impl Into<Stage>) -> Self {
         self.pipeline.push(stage.into());
         self
@@ -776,6 +785,17 @@ mod tests {
         assert_eq!(mode(forced.clone()), LowResolutionInput::Always);
         let automatic = forced.low_resolution_input(LowResolutionInput::Auto);
         assert_eq!(mode(automatic), LowResolutionInput::Auto);
+
+        let mode = |effect: Effect| effect.compile().optimize.partial_redraw;
+        assert_eq!(mode(effect.clone()), PartialRedraw::Auto);
+        assert_eq!(
+            mode(effect.clone().partial_redraw(true)),
+            PartialRedraw::Always
+        );
+        assert_eq!(
+            mode(effect.clone().partial_redraw(false)),
+            PartialRedraw::Never
+        );
         assert_eq!(
             compiled.blur_stage(),
             Some(BackdropBlur {

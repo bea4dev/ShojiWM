@@ -153,7 +153,7 @@ pub mod prelude {
     pub use shojiwm_lib::backend::composition::FrontToBack;
     pub use shojiwm_lib::ssd::{
         AlignItems, BlendMode, BoxShadow, Color, EffectRegion, ImageFit, JustifyContent,
-        LowResolutionInput, Overflow, PointerEvents, PopupAlign, PopupCollision,
+        LowResolutionInput, Overflow, PartialRedraw, PointerEvents, PopupAlign, PopupCollision,
         PopupDismissReason, PopupLayer, PopupMode, PopupPlacement, StylePosition, TextShadow,
         WindowAction, WindowContentType,
     };

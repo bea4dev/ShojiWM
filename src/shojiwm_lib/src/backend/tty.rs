@@ -12621,7 +12621,9 @@ fn custom_background_framebuffer_effect_elements_for_layer(
                     &scene,
                 )
             }) {
-                Some(texture) => state.set_layer_source(signature, texture),
+                Some(texture) => {
+                    state.set_layer_source(signature, texture, &slot.effect, &scene, scale)
+                }
                 // Nothing to mask with yet (e.g. the first frame after the
                 // layer maps): skip the effect for this frame.
                 None => return Ok(Vec::new()),
@@ -12638,10 +12640,13 @@ fn custom_background_framebuffer_effect_elements_for_layer(
             scale,
             alpha,
         )?
-        .map(|element| {
-            vec![TtyRenderElements::Decoration(
-                decoration::DecorationSceneElements::Backdrop(element),
-            )]
+        .map(|(damage, element)| {
+            vec![
+                TtyRenderElements::Damage(damage),
+                TtyRenderElements::Decoration(decoration::DecorationSceneElements::Backdrop(
+                    element,
+                )),
+            ]
         })
         .unwrap_or_default(),
     )

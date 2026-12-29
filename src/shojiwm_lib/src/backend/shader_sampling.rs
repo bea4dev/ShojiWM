@@ -1,16 +1,31 @@
-//! Tells whether a stage shader reads `tex` only at the pixel it is drawing.
+//! Tells which textures a stage shader reads only at the pixel it is drawing.
 //!
-//! Such a shader gets the same colors from a smaller `tex` as from one that was scaled up
+//! A change in such a texture changes the output only where it is. And when it is `tex`, the
+//! shader gets the same colors from a smaller `tex` as from one that was scaled up
 //! first: either way it sees one bilinear sample at the pixel's own position. The scale-up can
 //! then be skipped. This looks at the source text, so it only says yes to what it fully
 //! recognizes; anything else, however harmless, is a no and costs nothing but the shortcut.
 
-/// Whether every read of `tex` in `source` is literally
-/// `texture2D(tex, effect.texture_uv)` with the coordinates ShojiWM passed in.
-pub(crate) fn reads_input_in_place(source: &str) -> bool {
+use std::collections::HashSet;
+
+/// The stage's input `tex` and the textures `source` declares, as far as every read of them is
+/// literally `texture2D(name, effect.texture_uv)` with the coordinates ShojiWM passed in.
+pub(crate) fn textures_read_in_place(source: &str) -> HashSet<String> {
     let Some(tokens) = tokenize(source) else {
-        return false;
+        return HashSet::new();
     };
+    let declared = tokens
+        .windows(4)
+        .filter(|window| window[..2] == ["uniform", "sampler2D"] && window[3] == ";")
+        .map(|window| window[2]);
+    std::iter::once("tex")
+        .chain(declared)
+        .filter(|name| reads_in_place(&tokens, name))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn reads_in_place(tokens: &[&str], texture: &str) -> bool {
     let token = |index: Option<usize>| index.and_then(|i| tokens.get(i)).copied().unwrap_or("");
     let before = |index: usize, distance: usize| token(index.checked_sub(distance));
     let after = |index: usize, distance: usize| token(index.checked_add(distance));
@@ -23,15 +38,18 @@ pub(crate) fn reads_input_in_place(source: &str) -> bool {
             "out" | "inout" | "make_effect_context" => false,
             // `texture2D` must be the built-in.
             "texture2D" => after(index, 1) == "(" && after(index, 2) != "sampler2D",
-            "tex" => {
-                [before(index, 2), before(index, 1)] == ["texture2D", "("]
+            name if name == texture => {
+                let read = [before(index, 2), before(index, 1)] == ["texture2D", "("]
                     && (1..=5).map(|distance| after(index, distance)).eq([
                         ",",
                         "effect",
                         ".",
                         "texture_uv",
                         ")",
-                    ])
+                    ]);
+                let declaration = [before(index, 2), before(index, 1), after(index, 1)]
+                    == ["uniform", "sampler2D", ";"];
+                read || declaration
             }
             // Contexts are only ever parameters named `effect`: no copies, no new ones.
             "EffectContext" => {
@@ -114,7 +132,11 @@ fn tokenize(source: &str) -> Option<Vec<&str>> {
 
 #[cfg(test)]
 mod tests {
-    use super::reads_input_in_place;
+    use super::textures_read_in_place;
+
+    fn reads_input_in_place(source: &str) -> bool {
+        textures_read_in_place(source).contains("tex")
+    }
 
     fn stage(body: &str) -> String {
         format!("vec4 shader_main(EffectContext effect) {{\n{body}\n}}\n")
@@ -192,6 +214,51 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn declared_textures_are_judged_one_by_one() {
+        let shader = |mask_read: &str| {
+            format!(
+                "uniform sampler2D mask;\nuniform float k;\n{}",
+                stage(&format!(
+                    "float a = {mask_read}.a * k;\n\
+                     return texture2D(tex, effect.texture_uv + vec2(a)) * a;"
+                ))
+            )
+        };
+        let names = |source: &str| {
+            let mut names: Vec<_> = textures_read_in_place(source).into_iter().collect();
+            names.sort();
+            names
+        };
+        // Where `tex` is read does not matter for `mask`.
+        assert_eq!(
+            names(&shader("texture2D(mask, effect.texture_uv)")),
+            ["mask"]
+        );
+        for elsewhere in [
+            "texture2D(mask, effect.texture_uv * 0.5)",
+            "texture2D(mask, effect_content_uv(effect))",
+            "blur(mask, effect)",
+        ] {
+            assert!(names(&shader(elsewhere)).is_empty(), "{elsewhere}");
+        }
+        assert!(
+            names(&format!(
+                "#define mask other\n{}",
+                shader("texture2D(mask, effect.texture_uv)")
+            ))
+            .is_empty()
+        );
+        // A helper that takes any texture under the same name.
+        assert!(
+            names(&format!(
+                "vec4 read(sampler2D mask, vec2 uv) {{ return texture2D(mask, uv); }}\n{}",
+                shader("texture2D(mask, effect.texture_uv)")
+            ))
+            .is_empty()
+        );
+    }
+
     /// The masks the default config draws blurs with, which this is for.
     #[test]
     fn the_default_config_qualifies() {
@@ -199,9 +266,11 @@ mod tests {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../packages/config/src/effect")
                 .join(name);
-            assert!(
-                reads_input_in_place(&std::fs::read_to_string(path).unwrap()),
-                "{name}"
+            let textures = textures_read_in_place(&std::fs::read_to_string(path).unwrap());
+            assert!(textures.contains("tex"), "{name}");
+            assert_eq!(
+                textures.contains("layer_mask"),
+                name == "layer-blur-mask.frag"
             );
         }
     }

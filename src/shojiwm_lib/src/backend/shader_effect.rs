@@ -33,11 +33,13 @@ use smithay::{
 };
 use tracing::{info, warn};
 
+use crate::backend::damage::{DamageOnlyElement, RecordedDamage};
 use crate::backend::visual::{PreciseLogicalRect, SnappedLogicalRect};
 use crate::ssd::{
     BlendMode, CompiledEffect, EffectInput, EffectInvalidationPolicy, EffectStage,
     EffectStateResizePolicy, EffectStateTexture, EffectStateTextureFormat, LogicalRect,
-    LowResolutionInput, NoiseKind, NoiseStage, ShaderModule, ShaderStage, ShaderUniformValue,
+    LowResolutionInput, NoiseKind, NoiseStage, PartialRedraw, ShaderModule, ShaderStage,
+    ShaderUniformValue,
 };
 
 #[derive(Debug, Clone)]
@@ -170,6 +172,43 @@ pub struct ShaderEffectElementState {
     backdrop_pipeline: Arc<Mutex<EffectInstancePipelineCache>>,
     /// The last `layerSource()` capture, by its content signature.
     layer_source: Option<(u64, GlesTexture)>,
+    /// What that capture was drawn from.
+    layer_scene: Vec<CapturedElement>,
+    /// Where new captures changed the effect without what is behind it.
+    layer_source_damage: Arc<Mutex<RecordedDamage>>,
+}
+
+/// An element of a capture, to tell what a later capture of it changed.
+#[derive(Debug, Clone)]
+struct CapturedElement {
+    id: Id,
+    commit: CommitCounter,
+    geometry: Rectangle<i32, Physical>,
+    src: Rectangle<f64, Buffer>,
+    transform: Transform,
+    alpha: f32,
+}
+
+impl CapturedElement {
+    fn new(element: &impl Element, scale: Scale<f64>) -> Self {
+        Self {
+            id: element.id().clone(),
+            commit: element.current_commit(),
+            geometry: element.geometry(scale),
+            src: element.src(),
+            transform: element.transform(),
+            alpha: element.alpha(),
+        }
+    }
+
+    /// Whether only the client's drawing can differ between the two.
+    fn is_placed_like(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.geometry == other.geometry
+            && self.src == other.src
+            && self.transform == other.transform
+            && self.alpha == other.alpha
+    }
 }
 
 impl Default for ShaderEffectElementState {
@@ -180,6 +219,8 @@ impl Default for ShaderEffectElementState {
             last_spec: None,
             backdrop_pipeline: Arc::new(Mutex::new(EffectInstancePipelineCache::default())),
             layer_source: None,
+            layer_scene: Vec::new(),
+            layer_source_damage: Arc::default(),
         }
     }
 }
@@ -852,7 +893,8 @@ pub fn framebuffer_backdrop_element_for_output_rects(
 
 /// A layer `behind` effect resolved from the framebuffer, with the layer's
 /// own capture (see [`ShaderEffectElementState::set_layer_source`]) as
-/// `layerSource()`.
+/// `layerSource()`. The damage element goes in front of the effect: that way
+/// the area it repaints does not count as a change behind the effect.
 pub fn framebuffer_backdrop_element_for_layer(
     renderer: &mut GlesRenderer,
     state: &mut ShaderEffectElementState,
@@ -861,7 +903,7 @@ pub fn framebuffer_backdrop_element_for_layer(
     output_geo: Rectangle<i32, Logical>,
     scale: Scale<f64>,
     alpha: f32,
-) -> Result<Option<StableBackdropFramebufferElement>, ShaderEffectError> {
+) -> Result<Option<(DamageOnlyElement, StableBackdropFramebufferElement)>, ShaderEffectError> {
     let layer_source = state
         .layer_source
         .as_ref()
@@ -878,7 +920,12 @@ pub fn framebuffer_backdrop_element_for_layer(
     )?;
     Ok(element.map(|mut element| {
         element.layer_source = layer_source;
-        element
+        let damage = state
+            .layer_source_damage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .element(element.geometry);
+        (damage, element)
     }))
 }
 
@@ -1028,6 +1075,8 @@ struct BackdropFramebufferCache {
     /// `framebuffer` in untransformed element orientation.
     transformed_scratch: Option<GlesTexture>,
     rendered: Option<GlesTexture>,
+    /// The `layerSource()` content `rendered` was made with.
+    rendered_layer_source: Option<u64>,
     sample_src: Option<Rectangle<f64, Buffer>>,
 }
 
@@ -1815,12 +1864,43 @@ impl ShaderEffectElementState {
             .map(|(_, texture)| texture.clone())
     }
 
-    /// Records a new `layerSource()` capture. The element's damage makes the
-    /// framebuffer effect re-run its pipeline: the layer is drawn above it,
-    /// so the layer's own damage would not.
-    pub fn set_layer_source(&mut self, signature: u64, texture: GlesTexture) {
+    /// Records a new `layerSource()` capture, drawn from `scene`.
+    ///
+    /// The layer is drawn above the effect, so its own damage does not make
+    /// the effect run again. Damage of the effect element does, but also has
+    /// everything behind it drawn again for a new capture of the backdrop. An
+    /// effect that only changes where the layer did goes without: it redraws
+    /// that area, from the backdrop it already has.
+    pub fn set_layer_source<E: Element>(
+        &mut self,
+        signature: u64,
+        texture: GlesTexture,
+        effect: &CompiledEffect,
+        scene: &[E],
+        scale: Scale<f64>,
+    ) {
+        let captured: Vec<_> = scene
+            .iter()
+            .map(|element| CapturedElement::new(element, scale))
+            .collect();
+        let previous = std::mem::replace(&mut self.layer_scene, captured);
         if self.layer_source.is_some() {
-            self.commit_counter.increment();
+            let placed_alike = previous.len() == self.layer_scene.len()
+                && previous
+                    .iter()
+                    .zip(&self.layer_scene)
+                    .all(|(previous, current)| previous.is_placed_like(current));
+            let reach = partial_redraw_reach(effect, scale).filter(|_| placed_alike);
+            if let Some(reach) = reach {
+                self.layer_source_damage
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .add(scene.iter().zip(&previous).flat_map(|(element, previous)| {
+                        changed_area(element, previous.commit, scale, reach)
+                    }));
+            } else {
+                self.commit_counter.increment();
+            }
         }
         self.layer_source = Some((signature, texture));
     }
@@ -2004,6 +2084,16 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
         let Some(inner) = cache.get::<RefCell<BackdropFramebufferCache>>() else {
             return Ok(());
         };
+        // The layer changed but nothing behind the effect did, so there was no
+        // new capture: run the pipeline again on the last one.
+        let layer_source = self.layer_source.as_ref().map(|(_, signature)| *signature);
+        let layer_changed = {
+            let inner = inner.borrow();
+            inner.framebuffer.is_some() && inner.rendered_layer_source != layer_source
+        };
+        if layer_changed && let Some(capture) = self.capture_area(frame, dst) {
+            self.run_pipeline(frame, dst, &capture, &mut inner.borrow_mut());
+        }
         let inner = inner.borrow();
         let Some(texture) = inner.rendered.as_ref().or(inner.framebuffer.as_ref()) else {
             return Ok(());
@@ -2159,35 +2249,20 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
         });
         let mut inner = inner.borrow_mut();
         let output_rect = Rectangle::from_size(frame.output_size());
-        let padding = self.framebuffer_capture_padding;
-        let capture_rect = Rectangle::new(
-            Point::from((dst.loc.x - padding, dst.loc.y - padding)),
-            (
-                dst.size.w.saturating_add(padding.saturating_mul(2)),
-                dst.size.h.saturating_add(padding.saturating_mul(2)),
-            )
-                .into(),
-        );
-        let actual_capture_rect = match capture_rect.intersection(output_rect) {
-            Some(clamped) => clamped,
-            None => return Ok(()),
+        let Some(capture) = self.capture_area(frame, dst) else {
+            return Ok(());
         };
-        let size =
-            Size::<i32, Buffer>::from((actual_capture_rect.size.w, actual_capture_rect.size.h));
+        let BackdropCaptureArea {
+            rect: actual_capture_rect,
+            size,
+            sample_src,
+        } = capture;
         // The effect works in `size`; the capture itself is smaller when only a
         // reduced-resolution blur is going to read it.
-        let reduced_scale = self.shader.reduced_backdrop_scale();
-        let capture_size = reduced_scale.map_or(size, |scale| {
+        let capture_size = self.shader.reduced_backdrop_scale().map_or(size, |scale| {
             let full = (size.w, size.h);
             next_blur_reduction(full, reduced_blur_size(full, scale)).into()
         });
-        let sample_src = Rectangle::new(
-            Point::from((
-                (dst.loc.x - actual_capture_rect.loc.x) as f64,
-                (dst.loc.y - actual_capture_rect.loc.y) as f64,
-            )),
-            (dst.size.w as f64, dst.size.h as f64).into(),
-        );
 
         // `dst`/`capture_rect` live in untransformed element space, but the
         // frame target's pixels are laid out in the output-transformed
@@ -2328,6 +2403,69 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
             )?;
         }
 
+        self.run_pipeline(frame, dst, &capture, &mut inner);
+        Ok(())
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}
+
+/// The part of the framebuffer an effect captures: its area and the padding
+/// around it, as far as they are on the output.
+struct BackdropCaptureArea {
+    rect: Rectangle<i32, Physical>,
+    size: Size<i32, Buffer>,
+    /// The effect's area within the capture.
+    sample_src: Rectangle<f64, Buffer>,
+}
+
+impl StableBackdropFramebufferElement {
+    fn capture_area(
+        &self,
+        frame: &GlesFrame<'_, '_>,
+        dst: Rectangle<i32, Physical>,
+    ) -> Option<BackdropCaptureArea> {
+        let padding = self.framebuffer_capture_padding;
+        let padded = Rectangle::new(
+            Point::from((dst.loc.x - padding, dst.loc.y - padding)),
+            (
+                dst.size.w.saturating_add(padding.saturating_mul(2)),
+                dst.size.h.saturating_add(padding.saturating_mul(2)),
+            )
+                .into(),
+        );
+        let rect = padded.intersection(Rectangle::from_size(frame.output_size()))?;
+        Some(BackdropCaptureArea {
+            rect,
+            size: (rect.size.w, rect.size.h).into(),
+            sample_src: Rectangle::new(
+                Point::from((
+                    (dst.loc.x - rect.loc.x) as f64,
+                    (dst.loc.y - rect.loc.y) as f64,
+                )),
+                (dst.size.w as f64, dst.size.h as f64).into(),
+            ),
+        })
+    }
+
+    /// Runs the effect on the captured backdrop in `inner.framebuffer`.
+    fn run_pipeline(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        dst: Rectangle<i32, Physical>,
+        capture: &BackdropCaptureArea,
+        inner: &mut BackdropFramebufferCache,
+    ) {
+        let Some(framebuffer_texture) = inner.framebuffer.clone() else {
+            return;
+        };
+        let BackdropCaptureArea {
+            size, sample_src, ..
+        } = *capture;
+        // Also when the pipeline fails: it would again, on every draw.
+        inner.rendered_layer_source = self.layer_source.as_ref().map(|(_, signature)| *signature);
         let effect_frame = match self.frame.rect {
             Some(rect) => EffectFrame {
                 rect: Some(Rectangle::new(
@@ -2343,7 +2481,7 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
             None => self.frame,
         };
         let finish_mode = BackdropFinishMode::DeferToDisplay {
-            reduced_backdrop: reduced_scale.is_some(),
+            reduced_backdrop: self.shader.reduced_backdrop_scale().is_some(),
         };
         let mut guard = frame.renderer();
         let renderer = guard.as_mut();
@@ -2416,16 +2554,8 @@ impl RenderElement<GlesRenderer> for StableBackdropFramebufferElement {
                 );
             }
         }
-
-        Ok(())
     }
 
-    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
-        None
-    }
-}
-
-impl StableBackdropFramebufferElement {
     fn draw_framebuffer_regions(
         &self,
         frame: &mut GlesFrame<'_, '_>,
@@ -2806,7 +2936,8 @@ thread_local! {
     /// program, without a `stat` on every cache hit.
     static BUILT_SHADERS: RefCell<HashMap<String, BuiltShader>> = RefCell::new(HashMap::new());
     /// By path: whether the shader, as last built, reads `tex` only at its own pixel.
-    static READS_INPUT_IN_PLACE: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+    static TEXTURES_READ_IN_PLACE: RefCell<HashMap<String, HashSet<String>>> =
+        RefCell::new(HashMap::new());
     /// Set whenever a compile function hands out a stand-in program.
     static STAND_IN_SHADER_USED: Cell<bool> = const { Cell::new(false) };
     /// Nesting depth of `run_effect_pipeline` (sub-pipelines of `unit()` / `renderTo()`).
@@ -2872,9 +3003,20 @@ fn report_effect_error(message: String) {
     }
 }
 
-fn record_reads_input_in_place(path: &str, source: &str) {
-    let in_place = super::shader_sampling::reads_input_in_place(source);
-    READS_INPUT_IN_PLACE.with(|shaders| shaders.borrow_mut().insert(path.to_owned(), in_place));
+fn record_textures_read_in_place(path: &str, source: &str) {
+    let in_place = super::shader_sampling::textures_read_in_place(source);
+    TEXTURES_READ_IN_PLACE.with(|shaders| shaders.borrow_mut().insert(path.to_owned(), in_place));
+}
+
+/// Whether the shader of `stage` reads `texture` only at the pixel it draws. A shader not built
+/// yet is unknown, which counts as no.
+fn stage_reads_in_place(stage: &ShaderStage, texture: &str) -> bool {
+    TEXTURES_READ_IN_PLACE.with(|shaders| {
+        shaders
+            .borrow()
+            .get(&stage.shader.path)
+            .is_some_and(|textures| textures.contains(texture))
+    })
 }
 
 /// Pipelines run exactly as written with `SHOJI_NO_EFFECT_SHORTCUTS` set, to tell whether a
@@ -2883,18 +3025,94 @@ pub(crate) fn effect_shortcuts_disabled() -> bool {
     crate::env_flag!("SHOJI_NO_EFFECT_SHORTCUTS")
 }
 
+/// Whether a change in `layerSource()` changes the output of `effect` only where it is, as for a
+/// blurred backdrop cut out to the shape of the layer.
+fn layer_source_is_read_in_place(effect: &CompiledEffect) -> bool {
+    if effect.input != EffectInput::Backdrop {
+        return false;
+    }
+    // Whether the pipeline's current texture depends on the layer yet.
+    let mut depends_on_layer = false;
+    for stage in &effect.pipeline {
+        match stage {
+            EffectStage::Shader(stage) => {
+                if depends_on_layer && !stage_reads_in_place(stage, "tex") {
+                    return false;
+                }
+                for (name, input) in &stage.textures {
+                    match input {
+                        EffectInput::Backdrop | EffectInput::Image(_) => {}
+                        EffectInput::LayerSource(_) if stage_reads_in_place(stage, name) => {
+                            depends_on_layer = true;
+                        }
+                        // May hold anything, the layer included.
+                        _ => return false,
+                    }
+                }
+            }
+            EffectStage::DualKawaseBlur(_) | EffectStage::Noise(_) if !depends_on_layer => {}
+            _ => return false,
+        }
+    }
+    depends_on_layer
+}
+
+/// How many pixels around a change in `layerSource()` have to be redrawn with it. `None` where
+/// the whole effect has to be.
+fn partial_redraw_reach(effect: &CompiledEffect, scale: Scale<f64>) -> Option<i32> {
+    if effect_shortcuts_disabled() || effect.optimize.partial_redraw == PartialRedraw::Never {
+        None
+    } else if layer_source_is_read_in_place(effect) {
+        Some(0)
+    } else if effect.optimize.partial_redraw == PartialRedraw::Always {
+        let padding = damage_padding(&effect.invalidate).max(0) as f64;
+        Some((padding * scale.x.max(scale.y)).ceil() as i32)
+    } else {
+        None
+    }
+}
+
+fn damage_padding(policy: &EffectInvalidationPolicy) -> i32 {
+    match policy {
+        EffectInvalidationPolicy::OnSourceDamageBox { damage_padding } => *damage_padding,
+        EffectInvalidationPolicy::Always => 0,
+        EffectInvalidationPolicy::Manual { base, .. } => base.as_deref().map_or(0, damage_padding),
+    }
+}
+
+/// What `element` changed since `commit`, with `reach` and the pixels around it that sample it:
+/// textures are read with linear filtering, here and when the element itself is drawn at another
+/// size.
+fn changed_area(
+    element: &impl Element,
+    commit: CommitCounter,
+    scale: Scale<f64>,
+    reach: i32,
+) -> Vec<Rectangle<i32, Physical>> {
+    let geometry = element.geometry(scale);
+    let src = element.src().size;
+    let enlarged = (geometry.size.w as f64 / src.w.max(1.0))
+        .max(geometry.size.h as f64 / src.h.max(1.0))
+        .max(1.0);
+    let reach = reach + enlarged.ceil() as i32 + 1;
+    element
+        .damage_since(scale, Some(commit))
+        .into_iter()
+        .map(|rect| {
+            Rectangle::new(
+                geometry.loc + rect.loc - Point::from((reach, reach)),
+                (rect.size.w + 2 * reach, rect.size.h + 2 * reach).into(),
+            )
+        })
+        .collect()
+}
+
 /// Whether `stage`, coming right after a reduced-resolution blur, takes the blur's texture as
 /// it is. A shader not built yet is unknown, so its first frame goes the long way.
 fn takes_low_resolution_input(stage: &ShaderStage, optimize: crate::ssd::EffectOptimize) -> bool {
     !effect_shortcuts_disabled()
         && match optimize.low_resolution_input {
-            LowResolutionInput::Auto => READS_INPUT_IN_PLACE.with(|shaders| {
-                shaders
-                    .borrow()
-                    .get(&stage.shader.path)
-                    .copied()
-                    .unwrap_or(false)
-            }),
+            LowResolutionInput::Auto => stage_reads_in_place(stage, "tex"),
             LowResolutionInput::Always => true,
             LowResolutionInput::Never => false,
         }
@@ -3029,7 +3247,7 @@ pub(crate) fn compile_shader_or_fallback<P>(
                         },
                     )
                 });
-                record_reads_input_in_place(path, &source);
+                record_textures_read_in_place(path, &source);
                 if FAILED_SHADERS
                     .with(|failed| failed.borrow_mut().remove(cache_key))
                     .is_some()
@@ -7871,5 +8089,412 @@ mod reduced_blur_tests {
         );
         assert_eq!(shown.size(), half.into());
         assert_eq!(difference(&expected, &read(&mut renderer, &shown)).1, 0);
+    }
+}
+
+/// A blur cut out to the shape of the layer above it, redrawn after changes of either.
+#[cfg(test)]
+mod layer_mask_damage_tests {
+    use super::*;
+    use crate::backend::{decoration::DecorationSceneElements, tty::TtyRenderElements};
+    use crate::ssd::{BackdropBlur, EffectAlphaMode, WindowSourceInclude};
+    use smithay::backend::renderer::{
+        element::solid::{SolidColorBuffer, SolidColorRenderElement},
+        utils::DamageBag,
+    };
+
+    const OUTPUT: (i32, i32) = (300, 160);
+    /// Where the layer is, and with it the effect.
+    const LAYER: (i32, i32, i32, i32) = (40, 30, 200, 60);
+
+    fn try_renderer() -> Option<GlesRenderer> {
+        let gbm = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/dri/renderD128")
+            .ok()
+            .and_then(|fd| smithay::backend::allocator::gbm::GbmDevice::new(fd).ok())?;
+        let egl = unsafe { smithay::backend::egl::EGLDisplay::new(gbm).ok()? };
+        let context = smithay::backend::egl::EGLContext::new(&egl).ok()?;
+        unsafe { GlesRenderer::new(context).ok() }
+    }
+
+    fn default_mask() -> String {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/config/src/effect/layer-blur-mask.frag"
+        )
+        .to_owned()
+    }
+
+    fn masked_blur(shader: String) -> CompiledEffect {
+        CompiledEffect {
+            input: EffectInput::Backdrop,
+            capture_padding: 24,
+            invalidate: EffectInvalidationPolicy::OnSourceDamageBox { damage_padding: 8 },
+            pipeline: vec![
+                EffectStage::DualKawaseBlur(BackdropBlur {
+                    radius: 4,
+                    passes: 2,
+                    scale: 0.25,
+                }),
+                EffectStage::Shader(ShaderStage {
+                    shader: ShaderModule { path: shader },
+                    uniforms: [("opacity_threshold", 0.25), ("mask_feather", 0.04)]
+                        .map(|(name, value)| (name.to_owned(), ShaderUniformValue::Float(value)))
+                        .into_iter()
+                        .collect(),
+                    textures: [(
+                        "layer_mask".to_owned(),
+                        EffectInput::LayerSource(WindowSourceInclude::Full),
+                    )]
+                    .into_iter()
+                    .collect(),
+                }),
+            ],
+            alpha: EffectAlphaMode::Preserve,
+            optimize: Default::default(),
+        }
+    }
+
+    /// One screen, as an output or a screen capture keeps it from frame to frame.
+    struct Screen {
+        texture: GlesTexture,
+        tracker: OutputDamageTracker,
+        drawn: bool,
+    }
+
+    impl Screen {
+        fn new(renderer: &mut GlesRenderer) -> Self {
+            Self {
+                texture: renderer
+                    .create_buffer(Fourcc::Abgr8888, OUTPUT.into())
+                    .unwrap(),
+                tracker: OutputDamageTracker::new(OUTPUT, 1.0, Transform::Normal),
+                drawn: false,
+            }
+        }
+
+        /// The damage of the frame, and what is on screen after it.
+        fn draw(
+            &mut self,
+            renderer: &mut GlesRenderer,
+            elements: &[TtyRenderElements],
+        ) -> (Vec<Rectangle<i32, Physical>>, Vec<u8>) {
+            let mut target = self.texture.clone();
+            let mut framebuffer = renderer.bind(&mut target).unwrap();
+            let damage = self
+                .tracker
+                .render_output(
+                    renderer,
+                    &mut framebuffer,
+                    usize::from(self.drawn),
+                    elements,
+                    [0.0, 0.0, 0.0, 1.0],
+                )
+                .unwrap()
+                .damage
+                .cloned()
+                .unwrap_or_default();
+            drop(framebuffer);
+            self.drawn = true;
+            let mapping = renderer
+                .copy_texture(
+                    &self.texture,
+                    Rectangle::from_size(self.texture.size()),
+                    Fourcc::Abgr8888,
+                )
+                .unwrap();
+            (damage, renderer.map_texture(&mapping).unwrap().to_vec())
+        }
+    }
+
+    struct Scene {
+        effect: CompiledEffect,
+        state: ShaderEffectElementState,
+        layer_id: Id,
+        layer_pixels: Vec<u8>,
+        layer_damage: DamageBag<i32, Buffer>,
+        layer_texture: GlesTexture,
+        /// A square behind the effect, and the desktop behind that.
+        square: (SolidColorBuffer, i32),
+        desktop: (Id, GlesTexture),
+    }
+
+    impl Scene {
+        fn new(renderer: &mut GlesRenderer, effect: CompiledEffect) -> Self {
+            let mut pixels = Vec::new();
+            for y in 0..OUTPUT.1 {
+                for x in 0..OUTPUT.0 {
+                    let red = if x / 20 % 2 == 0 { 255 } else { 30 };
+                    let green = if y / 15 % 2 == 0 { 220 } else { 0 };
+                    pixels.extend([red, green, (x * 255 / OUTPUT.0) as u8, 255]);
+                }
+            }
+            let desktop = renderer
+                .import_memory(&pixels, Fourcc::Abgr8888, OUTPUT.into(), false)
+                .unwrap();
+            let size = (LAYER.2, LAYER.3);
+            let layer_pixels = vec![0; (size.0 * size.1 * 4) as usize];
+            let mut scene = Self {
+                effect,
+                state: Default::default(),
+                layer_id: Id::new(),
+                layer_texture: renderer
+                    .import_memory(&layer_pixels, Fourcc::Abgr8888, size.into(), false)
+                    .unwrap(),
+                layer_pixels,
+                layer_damage: DamageBag::new(4),
+                square: (SolidColorBuffer::new((30, 30), [0.0, 0.0, 0.9, 0.9]), 70),
+                desktop: (Id::new(), desktop),
+            };
+            scene.paint(renderer, (0, 0, 60, 60), 120);
+            scene
+        }
+
+        /// The client draws a rectangle of its layer again, half see-through.
+        fn paint(
+            &mut self,
+            renderer: &mut GlesRenderer,
+            (x, y, w, h): (i32, i32, i32, i32),
+            alpha: u8,
+        ) {
+            for row in y..y + h {
+                for column in x..x + w {
+                    let at = ((row * LAYER.2 + column) * 4) as usize;
+                    self.layer_pixels[at..at + 4].copy_from_slice(&[alpha / 2, 0, alpha, alpha]);
+                }
+            }
+            self.layer_texture = renderer
+                .import_memory(
+                    &self.layer_pixels,
+                    Fourcc::Abgr8888,
+                    (LAYER.2, LAYER.3).into(),
+                    false,
+                )
+                .unwrap();
+            self.layer_damage
+                .add([Rectangle::new((x, y).into(), (w, h).into())]);
+        }
+
+        fn layer(
+            &self,
+            renderer: &GlesRenderer,
+            at: (i32, i32),
+        ) -> TextureRenderElement<GlesTexture> {
+            TextureRenderElement::from_texture_with_damage(
+                self.layer_id.clone(),
+                renderer.context_id(),
+                (at.0 as f64, at.1 as f64),
+                self.layer_texture.clone(),
+                1,
+                Transform::Normal,
+                None,
+                None,
+                None,
+                None,
+                self.layer_damage.snapshot(),
+                Kind::Unspecified,
+            )
+        }
+
+        fn elements(&mut self, renderer: &mut GlesRenderer) -> Vec<TtyRenderElements> {
+            let scale = Scale::from(1.0);
+            let captured = [self.layer(renderer, (0, 0))];
+            let signature =
+                crate::backend::snapshot::render_element_scene_signature(&captured, scale);
+            if self.state.cached_layer_source(signature).is_none() {
+                self.state.set_layer_source(
+                    signature,
+                    self.layer_texture.clone(),
+                    &self.effect,
+                    &captured,
+                    scale,
+                );
+            }
+            let (damage, effect) = framebuffer_backdrop_element_for_layer(
+                renderer,
+                &mut self.state,
+                LogicalRect::new(LAYER.0, LAYER.1, LAYER.2, LAYER.3),
+                self.effect.clone(),
+                Rectangle::from_size(OUTPUT.into()),
+                scale,
+                1.0,
+            )
+            .unwrap()
+            .unwrap();
+            vec![
+                TtyRenderElements::Snapshot(self.layer(renderer, (LAYER.0, LAYER.1))),
+                TtyRenderElements::Damage(damage),
+                TtyRenderElements::Decoration(DecorationSceneElements::Backdrop(effect)),
+                TtyRenderElements::Blink(SolidColorRenderElement::from_buffer(
+                    &self.square.0,
+                    (self.square.1, 40),
+                    scale,
+                    1.0,
+                    Kind::Unspecified,
+                )),
+                TtyRenderElements::Snapshot(TextureRenderElement::from_static_texture(
+                    self.desktop.0.clone(),
+                    renderer.context_id(),
+                    (0.0, 0.0),
+                    self.desktop.1.clone(),
+                    1,
+                    Transform::Normal,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                )),
+            ]
+        }
+    }
+
+    fn area(damage: &[Rectangle<i32, Physical>]) -> i32 {
+        damage.iter().map(|rect| rect.size.w * rect.size.h).sum()
+    }
+
+    /// Draws `scene` on `screen` and checks that a screen drawn from nothing looks the same.
+    fn draw_and_compare(
+        renderer: &mut GlesRenderer,
+        scene: &mut Scene,
+        screen: &mut Screen,
+        what: &str,
+    ) -> (Vec<Rectangle<i32, Physical>>, Vec<u8>) {
+        let elements = scene.elements(renderer);
+        let (damage, pixels) = screen.draw(renderer, &elements);
+        scene.state.backdrop_pipeline = Default::default();
+        let (_, expected) = Screen::new(renderer).draw(renderer, &elements);
+        let worst = pixels
+            .iter()
+            .zip(&expected)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(worst <= Some(1), "{what}: off by {worst:?}");
+        (damage, pixels)
+    }
+
+    #[test]
+    fn a_changed_mask_redraws_only_where_the_layer_changed() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let renderer = &mut renderer;
+        let mut scene = Scene::new(renderer, masked_blur(default_mask()));
+        let mut screen = Screen::new(renderer);
+        let (_, before) = draw_and_compare(renderer, &mut scene, &mut screen, "first frame");
+
+        scene.paint(renderer, (150, 20, 12, 10), 200);
+        let (damage, after) = draw_and_compare(renderer, &mut scene, &mut screen, "more layer");
+        // The 12x10 the client drew, and a few pixels around it.
+        assert!(area(&damage) < 20 * 20, "{damage:?}");
+        assert_ne!(before, after);
+
+        // Known to stay in place, so without the damage padding even when told to.
+        scene.effect.optimize.partial_redraw = PartialRedraw::Always;
+        draw_and_compare(renderer, &mut scene, &mut screen, "other settings");
+
+        // Away again: the blur must go with it.
+        scene.paint(renderer, (150, 20, 12, 10), 0);
+        let (damage, away) = draw_and_compare(renderer, &mut scene, &mut screen, "less layer");
+        assert!(area(&damage) < 20 * 20, "{damage:?}");
+        assert_eq!(before, away);
+
+        scene.effect.optimize.partial_redraw = PartialRedraw::Never;
+        draw_and_compare(renderer, &mut scene, &mut screen, "other settings");
+        scene.paint(renderer, (150, 20, 12, 10), 200);
+        let (damage, _) = draw_and_compare(renderer, &mut scene, &mut screen, "turned off");
+        assert!(area(&damage) >= LAYER.2 * LAYER.3, "{damage:?}");
+
+        // Nothing changed.
+        let (damage, _) = draw_and_compare(renderer, &mut scene, &mut screen, "same");
+        assert!(damage.is_empty(), "{damage:?}");
+    }
+
+    #[test]
+    fn a_change_behind_the_effect_still_redraws_all_of_it() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let renderer = &mut renderer;
+        let mut scene = Scene::new(renderer, masked_blur(default_mask()));
+        let mut screen = Screen::new(renderer);
+        draw_and_compare(renderer, &mut scene, &mut screen, "first frame");
+
+        scene.square.1 += 9;
+        let (damage, _) = draw_and_compare(renderer, &mut scene, &mut screen, "square moved");
+        assert!(area(&damage) >= LAYER.2 * LAYER.3, "{damage:?}");
+
+        // Both, then the layer alone on the backdrop captured just now.
+        scene.square.1 += 9;
+        scene.paint(renderer, (100, 5, 30, 30), 180);
+        draw_and_compare(renderer, &mut scene, &mut screen, "both");
+        scene.paint(renderer, (60, 0, 20, 60), 90);
+        let (damage, _) = draw_and_compare(renderer, &mut scene, &mut screen, "layer after both");
+        assert!(area(&damage) < LAYER.2 * LAYER.3 / 2, "{damage:?}");
+    }
+
+    #[test]
+    fn a_mask_read_elsewhere_redraws_what_it_was_told_to() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let renderer = &mut renderer;
+        let path = std::env::temp_dir().join(format!("shoji-shadow-{}.frag", std::process::id()));
+        fs::write(
+            &path,
+            "uniform sampler2D layer_mask;\n\
+             uniform float opacity_threshold;\n\
+             uniform float mask_feather;\n\
+             vec4 shader_main(EffectContext effect) {\n\
+                 vec2 there = effect.texture_uv - 12.0 / effect.texture_size_phy_px;\n\
+                 float mask = step(opacity_threshold - mask_feather, texture2D(layer_mask, there).a);\n\
+                 return texture2D(tex, effect.texture_uv) * mask;\n\
+             }\n",
+        )
+        .unwrap();
+        let mut change = |partial_redraw, damage_padding| {
+            let mut effect = masked_blur(path.to_string_lossy().into_owned());
+            effect.optimize.partial_redraw = partial_redraw;
+            effect.invalidate = EffectInvalidationPolicy::OnSourceDamageBox { damage_padding };
+            let mut scene = Scene::new(renderer, effect);
+            let mut screen = Screen::new(renderer);
+            draw_and_compare(renderer, &mut scene, &mut screen, "first frame");
+            scene.paint(renderer, (100, 20, 12, 10), 200);
+            area(&draw_and_compare(renderer, &mut scene, &mut screen, "layer changed").0)
+        };
+        let all = LAYER.2 * LAYER.3;
+        assert!(change(PartialRedraw::Auto, 12) >= all);
+        assert!(change(PartialRedraw::Never, 12) >= all);
+        // Whoever says it is fine also says how far the shader reads.
+        let area = change(PartialRedraw::Always, 12);
+        assert!((36 * 34..44 * 42).contains(&area), "{area}");
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The screen and a screen capture each repaint what they have not shown yet.
+    #[test]
+    fn two_screens_keep_up_on_their_own() {
+        let Some(mut renderer) = try_renderer() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let renderer = &mut renderer;
+        let mut scene = Scene::new(renderer, masked_blur(default_mask()));
+        let (mut often, mut seldom) = (Screen::new(renderer), Screen::new(renderer));
+        draw_and_compare(renderer, &mut scene, &mut often, "first frame");
+        draw_and_compare(renderer, &mut scene, &mut seldom, "first capture");
+        // More changes than are kept, too: those repaint everything.
+        for step in 0..14 {
+            scene.paint(renderer, (62 + step * 9, 10, 7, 30), 200);
+            draw_and_compare(renderer, &mut scene, &mut often, "often");
+            if step == 2 || step == 13 {
+                draw_and_compare(renderer, &mut scene, &mut seldom, "seldom");
+            }
+        }
     }
 }

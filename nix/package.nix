@@ -35,7 +35,7 @@
 }:
 
 let
-  version = "1.0.0-rc.1";
+  version = "1.0.0";
 
   src = lib.cleanSourceWith {
     src = ../.;

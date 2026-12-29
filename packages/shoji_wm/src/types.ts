@@ -1000,6 +1000,31 @@ export interface EffectOptimizeOptions {
    * - `false`: 使いません。
    */
   lowResolutionInput?: boolean | "auto";
+  /**
+   * Whether a change in the layer itself, such as a clock in a bar, redraws only that part of an
+   * effect that samples it with `layerSource()`. A change behind the effect always redraws all of
+   * it.
+   *
+   * - `"auto"` (default): used when every shader that depends on the layer only reads it, and
+   *   `tex`, as `texture2D(name, effect.texture_uv)`. The rest then stays the same.
+   * - `true`: used for any pipeline, with `damagePadding` of `invalidate` redrawn around the
+   *   change. Set that to the farthest a shader reads from its own pixel, or parts of the old
+   *   picture stay behind.
+   * - `false`: never used.
+   *
+   * バーの時計など、レイヤー自身の一部が変わったときに、`layerSource()` でそのレイヤーを読む
+   * エフェクトの、変わった部分だけを描き直してよいかどうかです。エフェクトの背後が変わった
+   * ときは、常に全体を描き直します。
+   *
+   * - `"auto"`（デフォルト）: レイヤーに依存するシェーダーが、レイヤーと `tex` を
+   *   `texture2D(名前, effect.texture_uv)` の形だけで読む場合に使います。この場合、残りの部分は
+   *   変わりません。
+   * - `true`: どのパイプラインでも使い、変わった部分の周囲も `invalidate` の `damagePadding` だけ
+   *   描き直します。シェーダーが自分のピクセルから最も離れて読む距離を `damagePadding` に
+   *   指定してください。足りないと、古い絵の一部が残ることがあります。
+   * - `false`: 使いません。
+   */
+  partialRedraw?: boolean | "auto";
 }
 
 export interface CompiledEffectHandle {

@@ -9,9 +9,9 @@ everything, installs the compositor and its TypeScript runtime, drops in a
 default user config, and registers a Wayland session so ShojiWM shows up in your
 login manager.
 
-:::info[Packaged installs are coming]
-Distribution packages (AUR and similar) are planned for **just before the
-official release**. Until then, install from source as described below.
+:::info[Packages]
+There are no distribution packages (AUR, nixpkgs and similar) yet. Install from
+source as described below, or on NixOS with the [flake](#nixos--flakes).
 :::
 
 ## Prerequisites

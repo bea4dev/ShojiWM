@@ -726,8 +726,11 @@ const LAYER_BLUR_MASK = compileLayerEffect({
   // to the layer's own alpha), so the pipeline's alpha must survive the
   // finish/display passes instead of being forced opaque.
   alpha: "preserve",
-  // As for BACKGROUND_BLUR; the mask itself stays at full resolution.
-  optimize: { lowResolutionInput: "auto" },
+  // lowResolutionInput: as for BACKGROUND_BLUR; the mask itself stays at full
+  // resolution. partialRedraw: a change in a bar or panel redraws only that
+  // part of it. A shader that reads further away than its own pixel needs a
+  // damagePadding of that distance.
+  optimize: { lowResolutionInput: "auto", partialRedraw: true },
   pipeline: [
     dualKawaseBlur({ radius: 4, passes: 2, scale: 0.25 }),
     shaderStage(loadShader("./src/effect/layer-blur-mask.frag"), {

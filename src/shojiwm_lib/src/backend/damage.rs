@@ -2,7 +2,7 @@ use smithay::{
     backend::renderer::{
         element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
         gles::{GlesError, GlesFrame, GlesRenderer},
-        utils::{CommitCounter, OpaqueRegions},
+        utils::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, OpaqueRegions},
     },
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale},
 };
@@ -67,6 +67,41 @@ impl PendingDamage {
 pub struct DamageOnlyElement {
     id: Id,
     rect: Rectangle<i32, Logical>,
+    recorded: Option<(Rectangle<i32, Physical>, DamageSnapshot<i32, Physical>)>,
+}
+
+/// Damage inside an area that is on screen for longer than one frame. Unlike
+/// a [`DamageOnlyElement`] made for a frame, every output or capture that
+/// shows its element repaints what was recorded since its own last frame.
+#[derive(Debug)]
+pub struct RecordedDamage {
+    id: Id,
+    damage: DamageBag<i32, Physical>,
+}
+
+impl Default for RecordedDamage {
+    fn default() -> Self {
+        Self {
+            id: Id::new(),
+            damage: DamageBag::default(),
+        }
+    }
+}
+
+impl RecordedDamage {
+    /// Records `rects`, relative to the area.
+    pub fn add(&mut self, rects: impl IntoIterator<Item = Rectangle<i32, Physical>>) {
+        self.damage.add(rects);
+    }
+
+    /// The element for this frame, with the area at `geometry`.
+    pub fn element(&self, geometry: Rectangle<i32, Physical>) -> DamageOnlyElement {
+        DamageOnlyElement {
+            id: self.id.clone(),
+            rect: Rectangle::from_size((geometry.size.w, geometry.size.h).into()),
+            recorded: Some((geometry, self.damage.snapshot())),
+        }
+    }
 }
 
 impl DamageOnlyElement {
@@ -74,6 +109,7 @@ impl DamageOnlyElement {
         Self {
             id: Id::new(),
             rect,
+            recorded: None,
         }
     }
 }
@@ -84,7 +120,10 @@ impl Element for DamageOnlyElement {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        CommitCounter::default()
+        self.recorded
+            .as_ref()
+            .map(|(_, damage)| damage.current_commit())
+            .unwrap_or_default()
     }
 
     fn src(&self) -> Rectangle<f64, Buffer> {
@@ -97,7 +136,32 @@ impl Element for DamageOnlyElement {
     }
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.rect.to_physical_precise_round(scale)
+        match &self.recorded {
+            Some((geometry, _)) => *geometry,
+            None => self.rect.to_physical_precise_round(scale),
+        }
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        let area = Rectangle::from_size(self.geometry(scale).size);
+        let damage = match &self.recorded {
+            Some((_, damage)) => damage.damage_since(commit),
+            None if commit == Some(self.current_commit()) => Some(DamageSet::default()),
+            None => None,
+        };
+        damage.map_or_else(
+            || DamageSet::from_slice(&[area]),
+            |damage| {
+                damage
+                    .into_iter()
+                    .filter_map(|rect| rect.intersection(area))
+                    .collect()
+            },
+        )
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {

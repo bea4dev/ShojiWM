@@ -1227,6 +1227,8 @@ pub struct EffectOptimize {
     /// Whether a shader stage right after a reduced-resolution blur may get the blur's small
     /// texture as `tex` instead of one scaled back up.
     pub low_resolution_input: LowResolutionInput,
+    /// Whether a change in the layer an effect samples redraws only that part of the effect.
+    pub partial_redraw: PartialRedraw,
 }
 
 /// See [`EffectOptimize::low_resolution_input`].
@@ -1241,6 +1243,23 @@ pub enum LowResolutionInput {
 }
 
 impl From<bool> for LowResolutionInput {
+    fn from(allowed: bool) -> Self {
+        if allowed { Self::Always } else { Self::Never }
+    }
+}
+
+/// See [`EffectOptimize::partial_redraw`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PartialRedraw {
+    /// Only where the rest of the effect is known to stay the same.
+    #[default]
+    Auto,
+    /// For any pipeline. What it reads further away than the damage padding is not redrawn.
+    Always,
+    Never,
+}
+
+impl From<bool> for PartialRedraw {
     fn from(allowed: bool) -> Self {
         if allowed { Self::Always } else { Self::Never }
     }

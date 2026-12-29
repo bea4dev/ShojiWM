@@ -269,7 +269,7 @@ namespace で除外できるようにしています。さらに `layerSource()`
 | `pipeline` | ステージ配列 | 順に適用されるステージ |
 | `invalidate` | ポリシー | 再描画のタイミング（デフォルト: paddingなしのsource damage） |
 | `alpha` | `"opaque" \| "preserve"` | 最終出力のアルファ方針（デフォルト `"opaque"`） |
-| `optimize` | `{ lowResolutionInput?: boolean \| "auto" }` | パイプラインで行ってよい[処理の省略](#縮小したブラーの直後のシェーダー)（デフォルト `"auto"`） |
+| `optimize` | `{ lowResolutionInput?, partialRedraw? }`（それぞれ `boolean \| "auto"`） | パイプラインで行ってよい処理の省略（デフォルト `"auto"`）。[縮小したブラーの直後](#縮小したブラーの直後のシェーダー)と、[レイヤーが変わったとき](#レイヤーの変わった部分だけの描き直し) |
 | `outsets` | `EffectOutsets` | （ウィンドウ／レイヤー／ポップアップエフェクト）サーフェス境界の外側に描画 |
 
 ### ソース
@@ -398,7 +398,7 @@ compileLayerEffect({
 常に等倍へ拡大した画像を渡します。
 
 表示の乱れが自動の省略によるものかを調べるには、`SHOJI_NO_EFFECT_SHORTCUTS=1`を付けて
-コンポジターを起動してください。`lowResolutionInput: true`の指定も含めて省略がすべて無効になり、
+コンポジターを起動してください。`lowResolutionInput: true`や`partialRedraw: true`の指定も含めて省略がすべて無効になり、
 パイプラインが書かれたとおりに処理されます。
 
 #### シェーダーステージ
@@ -538,8 +538,10 @@ const glass = compileLayerEffect({
 
 `invalidate` はエフェクトの再描画タイミングを制御し、新鮮さとコストのバランスを取ります。
 
-- `{kind: 'on-source-damage-box', damagePadding: N}` — 変化した領域だけを再描画し、
-  ダメージの発火判定と再描画領域の両方を `N` 論理ピクセル広げます。通常はこれを選びます。
+- `{kind: 'on-source-damage-box', damagePadding: N}` — エフェクトが読む内容が、エフェクトの
+  範囲とその周囲 `N` 論理ピクセルの中で変化したときに再描画します。通常はこれを選びます。
+  `N` は、[`partialRedraw: true`](#レイヤーの変わった部分だけの描き直し)で変化した部分の
+  周囲を描き直す幅にもなります。
 - `{kind: 'always'}` — 毎フレーム再描画（高コスト。アニメーションするシェーダー向け）。
 - `{kind: 'manual', dirtyWhen, base?}` — `MaybeSignal<boolean>`の`dirtyWhen`がtrueの間は
   再描画します。falseの間は、任意の自動`base`ポリシーが無効化しない限りキャッシュを
@@ -557,6 +559,43 @@ invalidate: {
 
 `damagePadding` はシェーダー入力の大きさを広げません。ブラーや歪みなどが可視領域の
 外側のピクセルを参照する必要がある場合は `capturePadding` を使います。
+
+#### レイヤーの変わった部分だけの描き直し
+
+エフェクトは、自分の手前にあるレイヤーを読めます。たとえば`layerSource()`を使うと、ブラーを
+バーの形に切り抜けます。このとき、時計などレイヤーの一部だけが変わっても、エフェクトの残りの
+部分は変わらないことがよくあります。その場合に、変わった部分だけを描き直すかどうかを
+`partialRedraw`で決めます。
+
+```ts
+compileLayerEffect({
+  input: backdropSource(),
+  // refraction.frag は最大20論理ピクセル離れた場所を読む
+  invalidate: {kind: 'on-source-damage-box', damagePadding: 20},
+  pipeline: [
+    dualKawaseBlur({radius: 4, passes: 2}),
+    shaderStage(loadShader('./shaders/refraction.frag'), {
+      textures: {layer: layerSource()},
+    }),
+  ],
+  optimize: {partialRedraw: true},
+});
+```
+
+| `partialRedraw` | 動作 |
+| --- | --- |
+| `"auto"`（デフォルト） | 残りの部分が変わらないと確認できた場合にだけ使う |
+| `true` | どのパイプラインにも使い、変わった部分の周囲も`damagePadding`だけ描き直す |
+| `false` | 使わない |
+
+`"auto"`はシェーダーを調べます。レイヤーに依存するシェーダーが、レイヤーと`tex`を
+`texture2D(名前, effect.texture_uv)`の形だけで読んでいる場合に使い、少しでも判断できない
+場合はエフェクト全体を描き直します。そのため`"auto"`で表示が乱れることはありませんが、屈折や
+影がどこまで届くかは分かりません。それが分かっている場合は、各ステージが自分のピクセルから
+最も離れて読む距離を`damagePadding`に指定し、`partialRedraw`を`true`にしてください。
+`damagePadding`が足りないと、変化のあとに古い絵の一部が残ります。
+
+エフェクトの背後が変わったときは、常に全体を描き直します。
 
 ### キャプチャパディング
 

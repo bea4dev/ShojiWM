@@ -837,7 +837,7 @@ fn setup_effects(switcher: &WindowSwitcher) {
         .effect
         .background_with(move || (!blur_suspended.get()).then(|| background_blur.clone()));
 
-    let layer_blur_mask = SurfaceEffect::new(masked_blur(layer_source(), 24));
+    let layer_blur_mask = SurfaceEffect::new(masked_blur(layer_source(), 24).partial_redraw(true));
     let island = island_glass();
     COMPOSITOR
         .effect

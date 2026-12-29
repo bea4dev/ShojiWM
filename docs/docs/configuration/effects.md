@@ -274,7 +274,7 @@ Options:
 | `pipeline` | stage array | Stages applied in order |
 | `invalidate` | policy | When to re-render (default: source damage with zero padding) |
 | `alpha` | `"opaque" \| "preserve"` | Final output-alpha policy (default `"opaque"`) |
-| `optimize` | `{ lowResolutionInput?: boolean \| "auto" }` | [Shortcuts](#a-shader-after-a-reduced-blur) the pipeline may take (default `"auto"`) |
+| `optimize` | `{ lowResolutionInput?, partialRedraw? }`, each `boolean \| "auto"` | Shortcuts the pipeline may take (default `"auto"`): [after a reduced blur](#a-shader-after-a-reduced-blur), and [when a layer changes](#redrawing-only-what-changed-in-a-layer) |
 | `outsets` | `EffectOutsets` | (window/layer/popup effects) render beyond the surface bounds |
 
 ### Sources
@@ -409,7 +409,7 @@ the blur always gets the scaled-up texture.
 
 To check whether an automatic shortcut is behind a rendering problem, start the
 compositor with `SHOJI_NO_EFFECT_SHORTCUTS=1`: every pipeline then runs exactly
-as written, even with `lowResolutionInput: true`.
+as written, even with `lowResolutionInput: true` or `partialRedraw: true`.
 
 #### Shader stages
 
@@ -554,9 +554,10 @@ const glass = compileLayerEffect({
 
 `invalidate` controls when the effect re-renders, trading freshness for cost:
 
-- `{kind: 'on-source-damage-box', damagePadding: N}` — re-render only the
-  region that changed, extending both damage detection and the redraw region by
-  `N` logical pixels. The usual choice.
+- `{kind: 'on-source-damage-box', damagePadding: N}` — re-render when something the
+  effect reads changed, up to `N` logical pixels around it. The usual choice. `N` is
+  also what [`partialRedraw: true`](#redrawing-only-what-changed-in-a-layer) redraws
+  around a change.
 - `{kind: 'always'}` — re-render every frame (expensive; for animated shaders).
 - `{kind: 'manual', dirtyWhen, base?}` — re-render while the `MaybeSignal<boolean>`
   `dirtyWhen` is true. While false, reuse the cached result unless the optional
@@ -576,6 +577,43 @@ invalidate: {
 `damagePadding` does not add pixels to a shader's input. Use `capturePadding`
 when blur, distortion, or another sampling operation needs source pixels beyond
 the visible content boundary.
+
+#### Redrawing only what changed in a layer
+
+An effect can sample the layer it is drawn behind, for example to cut a blur out to
+the shape of a bar with `layerSource()`. When only a part of that layer changes, such
+as its clock, the rest of the effect often stays the same. `partialRedraw` decides
+whether ShojiWM then redraws just that part:
+
+```ts
+compileLayerEffect({
+  input: backdropSource(),
+  // refraction.frag reads up to 20 logical pixels away.
+  invalidate: {kind: 'on-source-damage-box', damagePadding: 20},
+  pipeline: [
+    dualKawaseBlur({radius: 4, passes: 2}),
+    shaderStage(loadShader('./shaders/refraction.frag'), {
+      textures: {layer: layerSource()},
+    }),
+  ],
+  optimize: {partialRedraw: true},
+});
+```
+
+| `partialRedraw` | Effect |
+| --- | --- |
+| `"auto"` (default) | Only where the rest is sure to stay the same |
+| `true` | For any pipeline, with `damagePadding` redrawn around the change |
+| `false` | Never |
+
+`"auto"` looks at the shaders: each one that depends on the layer must read it, and
+`tex`, only as `texture2D(name, effect.texture_uv)`. Anything it does not recognize
+redraws the whole effect. So `"auto"` never leaves anything wrong on the screen, but it
+cannot know how far a refraction or a shadow reaches. You can: set `damagePadding` to the
+farthest any stage reads from its own pixel, and `partialRedraw` to `true`. If
+`damagePadding` is too small, parts of the old picture stay behind after a change.
+
+A change behind the effect always redraws all of it.
 
 ### Capture padding
 

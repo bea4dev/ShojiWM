@@ -4267,7 +4267,9 @@ fn custom_background_framebuffer_effect_elements_for_layer(
                     &scene,
                 )
             }) {
-                Some(texture) => effect_state.set_layer_source(signature, texture),
+                Some(texture) => {
+                    effect_state.set_layer_source(signature, texture, &slot.effect, &scene, scale)
+                }
                 None => return Vec::new(),
             }
         }
@@ -4284,10 +4286,11 @@ fn custom_background_framebuffer_effect_elements_for_layer(
     .inspect_err(|error| warn!(?error, "failed to build layer behind effect"))
     .ok()
     .flatten()
-    .map(|element| {
-        vec![WinitRenderElements::Decoration(
-            decoration::DecorationSceneElements::Backdrop(element),
-        )]
+    .map(|(damage, element)| {
+        vec![
+            WinitRenderElements::Damage(damage),
+            WinitRenderElements::Decoration(decoration::DecorationSceneElements::Backdrop(element)),
+        ]
     })
     .unwrap_or_default()
 }
