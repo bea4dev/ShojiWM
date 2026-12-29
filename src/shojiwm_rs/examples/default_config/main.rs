@@ -537,6 +537,9 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
         quit: true,   // Super+Shift+Q
         reload: true, // Super+Shift+R
     });
+    // To use other keys, turn them off above and bind your own:
+    // COMPOSITOR.key.bind("quit", "Super+Ctrl+Q", || COMPOSITOR.quit());
+    // COMPOSITOR.key.bind("reload", "Super+Ctrl+R", || COMPOSITOR.reload());
 
     COMPOSITOR.key.bind("terminal", "Super+T", || {
         COMPOSITOR.process.spawn(Command::exec(["kitty"]));
