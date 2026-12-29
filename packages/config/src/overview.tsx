@@ -3,9 +3,12 @@
  * under the cursor, stacked top to bottom and seen from further away.
  *
  * - The pointer or the arrow keys pick a window (`←` `→` within a workspace,
- *   `↑` `↓` the nearest one in the next workspace); a frame glides to it, and
- *   the view follows a pick made with the keys.
- * - `Return` / `Space` or a click goes there; `Escape`, `Super+O` or a click
+ *   `↑` `↓` the nearest one in the next workspace); it is drawn larger,
+ *   and the view follows a pick made with the keys. A frame glides to what
+ *   will be on the screen after going there; with the keys a fainter one shows
+ *   the picked window.
+ * - `Return` / `Space` or a click goes there (a tile ends up at the left or the
+ *   right of the screen, with the clicked spot closest to its middle); `Escape`, `Super+O` or a click
  *   beside the workspaces goes back to where it was opened.
  * - Two or three fingers move the view, a pinch zooms about the cursor (all
  *   the way in enters that workspace), four fingers down goes to the picked
@@ -54,6 +57,7 @@ import {
   WINDOW_STATE_RECT,
   WINDOW_STATE_WORKSPACE_OFFSET_Y,
   type HybridWindowManager,
+  type TilePan,
   type Workspace,
 } from "./window-manager";
 import {
@@ -81,8 +85,16 @@ const BACKDROP_DIM = 0.6;
 const ROW_GAP = 0.08;
 /** Room around each window's texture for its shadow. */
 const MARGIN = 48;
-/** The selection frame: its width, its distance from the window, its glow. */
-const FRAME = { width: 2, distance: 5, glow: 28, windowRadius: 16 };
+/**
+ * The frame around what will be on the screen after a click where the pointer
+ * is (or after `Return`): its width, its distance from there, its glow.
+ */
+const GOAL = { width: 2, distance: 5, radius: 10, glow: 28 };
+/**
+ * The fainter frame on the picked window itself, only while picking with the
+ * keys: the pointer shows by itself which one it is on.
+ */
+const FRAME = { width: 2, distance: -4, alpha: 0.75, windowRadius: 16 };
 /** How much larger the selected window is drawn. */
 const LIFT = 0.03;
 /**
@@ -172,6 +184,15 @@ interface Size {
 interface Target {
   row: Row;
   window: WaylandWindow | null;
+  /** Where along the window it was clicked (0..1). */
+  clickedAt?: number;
+}
+
+interface Edges {
+  left: SpringValue;
+  top: SpringValue;
+  right: SpringValue;
+  bottom: SpringValue;
 }
 
 /** A workspace, a row of the world. */
@@ -221,7 +242,13 @@ interface Session {
   selected: Target;
   /** Picked with the keys: drawn above its neighbours. */
   raised: string | null;
-  frame: { left: SpringValue; top: SpringValue; right: SpringValue; bottom: SpringValue };
+  frame: Edges;
+  /** 1 while picking with the keys. */
+  byKeys: SpringValue;
+  /** Where a click goes (what is under the pointer), or the window picked with the keys. */
+  aim: Target;
+  /** What the screen shows after going there. */
+  goal: Edges;
   frameAlpha: SpringValue;
   /** 0 on the desktop, 1 in the overview: the workspaces' shadows. */
   depth: SpringValue;
@@ -405,6 +432,43 @@ export function createOverview(options: OverviewOptions): Overview {
     return row ? { row, window: null } : null;
   }
 
+  /**
+   * What a click goes to, and where on the window it is. The gap between two
+   * tiles belongs to the nearer one.
+   */
+  function clicked(session: Session, size: Size, global: Point): Target | null {
+    const { x, y } = toWorld(session, size, global);
+    const target = targetAt(session, size, global);
+    const picked = target?.window ? target : (tileByGap(session, size, { x, y }) ?? target);
+    if (!picked?.window) {
+      return picked;
+    }
+    const rect = worldRect(session, picked, size);
+    return { ...picked, clickedAt: (x - rect.x) / rect.width };
+  }
+
+  function tileByGap(session: Session, size: Size, { x, y }: Point): Target | null {
+    for (const row of session.rows) {
+      if (!row.workspace.isTiled) {
+        continue;
+      }
+      const tiles = shownWindows(row)
+        .filter((window) => row.workspace.shouldTile(window))
+        .map((window) => ({ window, rect: worldRect(session, { row, window }, size) }));
+      const next = tiles.findIndex(({ rect }) => rect.x > x);
+      const [before, after] = [tiles[next - 1], tiles[next]];
+      const beyond = before ? x - (before.rect.x + before.rect.width) : -1;
+      if (!after || beyond < 0) {
+        continue;
+      }
+      const { window, rect } = beyond < after.rect.x - x ? before : after;
+      if (y >= rect.y && y < rect.y + rect.height) {
+        return { row, window };
+      }
+    }
+    return null;
+  }
+
   // ---- The camera.
 
   function moveView(session: Session, view: View, by = MOVE) {
@@ -502,6 +566,8 @@ export function createOverview(options: OverviewOptions): Overview {
     }
     if (by === "keys") {
       session.raised = target.window?.id ?? null;
+      session.aim = target;
+      session.byKeys.to(1);
     }
     if (!sameTarget(session.selected, target)) {
       session.selected = target;
@@ -517,19 +583,49 @@ export function createOverview(options: OverviewOptions): Overview {
     const rect = worldRect(session, session.selected, size);
     const growX = session.selected.window ? (rect.width * LIFT) / 2 : 0;
     const growY = session.selected.window ? (rect.height * LIFT) / 2 : 0;
-    const { left, top, right, bottom } = session.frame;
+    const lifted = {
+      x: rect.x - growX,
+      y: rect.y - growY,
+      width: rect.width + growX * 2,
+      height: rect.height + growY * 2,
+    };
+    moveEdges(session.frame, lifted, jump);
+    // Leaving, the view closes in on it: it opens up into the screen, along
+    // with the windows sliding to their places.
+    moveEdges(session.goal, goalOf(session, size), jump, session.leaving ? LEAVE : undefined);
+  }
+
+  function moveEdges({ left, top, right, bottom }: Edges, rect: Rect, jump: boolean, motion?: Spring) {
     const aim = (low: SpringValue, high: SpringValue, from: number, to: number) => {
       if (jump) {
         low.set(from);
         high.set(to);
       } else if (low.target !== from || high.target !== to) {
         const forward = from + to >= low.value + high.value;
-        low.to(from, forward ? FRAME_TRAIL : FRAME_LEAD);
-        high.to(to, forward ? FRAME_LEAD : FRAME_TRAIL);
+        low.to(from, motion ?? (forward ? FRAME_TRAIL : FRAME_LEAD));
+        high.to(to, motion ?? (forward ? FRAME_LEAD : FRAME_TRAIL));
       }
     };
-    aim(left, right, rect.x - growX, rect.x + rect.width + growX);
-    aim(top, bottom, rect.y - growY, rect.y + rect.height + growY);
+    aim(left, right, rect.x, rect.x + rect.width);
+    aim(top, bottom, rect.y, rect.y + rect.height);
+  }
+
+  /** The part of the world that is the screen after going to `session.aim`. */
+  function goalOf(session: Session, size: Size): Rect {
+    const { row, window } = session.aim;
+    if (session.leaving || !window) {
+      return { x: 0, y: (session.leaving ? session.leaveTo : row).y, ...size };
+    }
+    return { x: row.workspace.scrollDistanceTo(window, panOf(session.aim)), y: row.y, ...size };
+  }
+
+  function panOf({ clickedAt }: Target): TilePan {
+    return clickedAt === undefined ? "beside" : { clickedAt };
+  }
+
+  /** The picked window, as the frames show it: where the pointer is on it, if it is. */
+  function picked({ selected, aim }: Session): Target {
+    return sameTarget(selected, aim) ? aim : selected;
   }
 
   /** The window of `row` closest to `x` (world), or the row itself when empty. */
@@ -633,10 +729,11 @@ export function createOverview(options: OverviewOptions): Overview {
     }
     moving = stepCards(session, size, dt, nowMs) || moving;
     aimFrame(session, size);
-    for (const edge of Object.values(session.frame)) {
+    for (const edge of [...Object.values(session.frame), ...Object.values(session.goal)]) {
       moving = edge.step(dt) || moving;
     }
     moving = session.frameAlpha.step(dt) || moving;
+    moving = session.byKeys.step(dt) || moving;
     moving = session.depth.step(dt) || moving;
     touch();
 
@@ -709,6 +806,14 @@ export function createOverview(options: OverviewOptions): Overview {
     if (window && !alive.has(window.id)) {
       session.selected = nearest(session, size, row, (session.frame.left.target + session.frame.right.target) / 2);
     }
+    if (session.aim.window && !alive.has(session.aim.window.id)) {
+      session.aim = session.selected;
+    }
+  }
+
+  function newEdges(): Edges {
+    const edge = () => new SpringValue(0, FRAME_LEAD, 0.05);
+    return { left: edge(), top: edge(), right: edge(), bottom: edge() };
   }
 
   function newCard(appear: number): Card {
@@ -841,12 +946,10 @@ export function createOverview(options: OverviewOptions): Overview {
       gesture: null,
       selected: { row: homeRow, window: null },
       raised: null,
-      frame: {
-        left: new SpringValue(0, FRAME_LEAD, 0.05),
-        top: new SpringValue(0, FRAME_LEAD, 0.05),
-        right: new SpringValue(0, FRAME_LEAD, 0.05),
-        bottom: new SpringValue(0, FRAME_LEAD, 0.05),
-      },
+      frame: newEdges(),
+      byKeys: new SpringValue(0, FADE),
+      aim: { row: homeRow, window: null },
+      goal: newEdges(),
       frameAlpha: new SpringValue(0, FADE),
       depth: new SpringValue(0, FADE),
       leaving: false,
@@ -862,10 +965,11 @@ export function createOverview(options: OverviewOptions): Overview {
       unlisten: () => undefined,
     };
     const windows = shownWindows(homeRow);
-    const picked =
+    const focused =
       windows.find((window) => window.isFocused()) ??
       wm.listWindowsByRecentUse().find((window) => windows.includes(window));
-    session.selected = { row: homeRow, window: picked ?? null };
+    session.selected = { row: homeRow, window: focused ?? null };
+    session.aim = session.selected;
     aimFrame(session, size, true);
     // What is on screen now is drawn from the first frame on, as it is.
     for (const window of windows) {
@@ -937,10 +1041,11 @@ export function createOverview(options: OverviewOptions): Overview {
       window: null,
     };
     if (target) {
-      session.selected = target;
+      session.selected = { row, window };
+      session.aim = session.selected;
       const before = new Map(shownWindows(row).map((window) => [window.id, rectOf(window)]));
       if (window) {
-        wm.activateWindowById(window.id, { instant: true, pan: "ifNeeded" });
+        wm.activateWindowById(window.id, { instant: true, pan: panOf(target) });
       } else {
         wm.switchWorkspaceTo(session.output, row.workspace.index, { instant: true });
       }
@@ -1070,7 +1175,7 @@ export function createOverview(options: OverviewOptions): Overview {
       case "Return":
       case "KP_Enter":
       case "space":
-        leave(session, session.selected);
+        leave(session, picked(session));
         break;
       case "Escape":
         leave(session, null);
@@ -1101,9 +1206,15 @@ export function createOverview(options: OverviewOptions): Overview {
     if (session.gesture) {
       return;
     }
-    const target = targetAt(session, size, event.position);
-    if (target?.window) {
-      select(session, target, "pointer");
+    const target = clicked(session, size, event.position);
+    if (target) {
+      session.aim = target;
+      session.byKeys.to(0);
+      if (target.window) {
+        select(session, { row: target.row, window: target.window }, "pointer");
+      } else {
+        ensureTicking(session);
+      }
     }
   }
 
@@ -1115,7 +1226,7 @@ export function createOverview(options: OverviewOptions): Overview {
       session.press = {
         at: event.position,
         last: event.position,
-        target: targetAt(session, size, event.position),
+        target: clicked(session, size, event.position),
         dragging: false,
       };
       return;
@@ -1244,7 +1355,7 @@ export function createOverview(options: OverviewOptions): Overview {
         leave(session, null);
       }
     } else if (through) {
-      leave(session, session.selected);
+      leave(session, picked(session));
     } else {
       moveView(session, from);
     }
@@ -1280,7 +1391,7 @@ export function createOverview(options: OverviewOptions): Overview {
     const view = viewNow(session);
     if (event.phase === "end" && view.zoom > ENTER_ZOOM && view.zoom > start) {
       const cursor = event.position ?? COMPOSITOR.cursor.getPosition();
-      const under = cursor ? targetAt(session, size, cursor) : null;
+      const under = cursor ? clicked(session, size, cursor) : null;
       leave(session, under ?? { row: nearestRow(session, size, view.y), window: null });
       return;
     }
@@ -1428,16 +1539,17 @@ export function createOverview(options: OverviewOptions): Overview {
       }
     }
     const frameAlpha = Math.min(1, Math.max(0, session.frameAlpha.value));
-    const { left, top, right, bottom } = session.frame;
-    const frame = outset(
-      toScreen(view, size, {
-        x: left.value,
-        y: top.value,
-        width: Math.max(1, right.value - left.value),
-        height: Math.max(1, bottom.value - top.value),
-      }),
-      FRAME.distance + FRAME.width,
-    );
+    const pickAlpha = FRAME.alpha * frameAlpha * Math.min(1, Math.max(0, session.byKeys.value));
+    const around = ({ left, top, right, bottom }: Edges, by: number) =>
+      outset(
+        toScreen(view, size, {
+          x: left.value,
+          y: top.value,
+          width: Math.max(1, right.value - left.value),
+          height: Math.max(1, bottom.value - top.value),
+        }),
+        by,
+      );
     return (
       <>
         {session.backdrop ? <TextureView texture={backdrop} /> : null}
@@ -1445,13 +1557,21 @@ export function createOverview(options: OverviewOptions): Overview {
         {nodes}
         {frameAlpha > 0 ? (
           <Solid
-            {...frame}
+            {...around(session.goal, GOAL.distance + GOAL.width)}
+            color={[0, 0, 0, 0]}
+            borderRadius={GOAL.radius}
+            border={{ px: GOAL.width, color: rgbaNow("primary", frameAlpha) }}
+            boxShadow={{ blur: GOAL.glow, spread: 1, color: rgbaNow("primary", 0.4 * frameAlpha) }}
+          />
+        ) : null}
+        {pickAlpha > 0 ? (
+          <Solid
+            {...around(session.frame, FRAME.distance + FRAME.width)}
             color={[0, 0, 0, 0]}
             borderRadius={
               (session.selected.window ? FRAME.windowRadius * view.zoom : 0) + FRAME.distance + FRAME.width
             }
-            border={{ px: FRAME.width, color: rgbaNow("primary", frameAlpha) }}
-            boxShadow={{ blur: FRAME.glow, spread: 1, color: rgbaNow("primary", 0.4 * frameAlpha) }}
+            border={{ px: FRAME.width, color: rgbaNow("primary", pickAlpha) }}
           />
         ) : null}
         <Layers layers={["top", "overlay"]} />

@@ -542,6 +542,11 @@ COMPOSITOR.key.bind("tile-focus-left", "Super+Left", () => {
 COMPOSITOR.key.bind("tile-focus-right", "Super+Right", () => {
   HYBRID_WINDOW_MANAGER.focusTile(1);
 });
+// The two tiles nearest the middle of the screen side by side, half each; one
+// alone on it (maximized) gets half of it.
+COMPOSITOR.key.bind("tile-halve", "Super+H", () => {
+  HYBRID_WINDOW_MANAGER.halveMiddleTiles();
+});
 COMPOSITOR.key.bind("tile-focus-left-or-monitor", "Super+Ctrl+Left", () => {
   HYBRID_WINDOW_MANAGER.focusTileOrMonitor(-1);
 });

@@ -188,7 +188,17 @@ function draw(overview: ReturnType<typeof setup>["overview"]) {
       const [node] = views(`overview-${window.id}`);
       return node ? middle(node) : undefined;
     },
-    frame: () => {
+    /** Which of `windows`, all as wide, is drawn larger. */
+    picked: (windows: WaylandWindow[]) => {
+      const widths = windows.map((window) => views(`overview-${window.id}`)[0]?.rect?.width ?? 0);
+      const widest = Math.max(...widths);
+      return widths.filter((width) => width > widest - 1).length === 1
+        ? windows[widths.indexOf(widest)]
+        : undefined;
+    },
+    frames: plan.nodes.filter((node) => node.style?.border).map(middle),
+    /** The frame: what will be on the screen. */
+    goal: () => {
       const node = plan.nodes.find((node) => node.style?.border);
       return node ? middle(node) : undefined;
     },
@@ -341,24 +351,22 @@ test("arrows pick within a workspace and across; the view follows", () => {
   }
   frames(500);
   const start = drawn(overview);
-  const picked = windows.slice(0, 2).findIndex((w) => {
-    return Math.abs((start.window(w)?.x ?? 0) - (start.frame()?.x ?? 0)) < 1;
-  });
-  assert.ok(picked >= 0, "the frame is round a window of the active workspace");
+  const first = start.picked(windows);
+  assert.ok(first && windows.indexOf(first) < 2, "one of the active workspace is picked");
   press("Left");
   press("Left");
   frames(1500);
-  near(drawn(overview).frame()?.x, drawn(overview).window(windows[0])?.x as number);
+  assert.equal(drawn(overview).picked(windows), windows[0]);
   press("Right");
   press("Down");
   // The frame is on its way, not there yet.
   frames(40);
-  const between = drawn(overview).frame()?.y as number;
+  const between = drawn(overview).goal()?.y as number;
   assert.ok(between > 500);
   frames(1500);
   const after = drawn(overview);
-  near(after.frame()?.x, after.window(windows[3])?.x as number);
-  near(after.frame()?.y, 540 - 90 / 2, 1.5);
+  assert.equal(after.picked(windows), windows[3]);
+  near(after.goal()?.y, 540, 1.5);
   press("Return");
   assert.equal(grab, 0, "input goes back to the clients at once");
   assert.equal(active(), 2);
@@ -405,8 +413,8 @@ test("a held arrow repeats until it is released", () => {
   frames(900);
   send({ kind: "key", key: "Down", keycode: 0, state: "released" });
   frames(1200);
-  const { frame, window } = drawn(overview);
-  near(frame()?.x, window(windows[4])?.x as number);
+  const { picked } = drawn(overview);
+  assert.equal(picked(windows), windows[4]);
 });
 
 test("the pointer picks without moving the view, and a click goes there", () => {
@@ -419,7 +427,7 @@ test("the pointer picks without moving the view, and a click goes there", () => 
   frames(1500);
   const after = drawn(overview);
   assert.deepEqual(after.wallpapers, before.wallpapers);
-  near(after.frame()?.x, at.x);
+  assert.equal(after.picked(windows), windows[3]);
   for (const state of ["pressed", "released"]) {
     send({ kind: "pointerButton", button: 272, buttonName: "left", state, position });
   }
@@ -454,8 +462,8 @@ test("two fingers move the view, which glides on and comes back from the end", (
 test("while the view only moves, everything goes by the same whole pixels", () => {
   const { overview, windows } = openOverview();
   const places = () => {
-    const { wallpapers, window, frame } = drawn(overview);
-    const all = [...wallpapers.map(({ rect }) => rect), ...windows.map(window), frame()];
+    const { wallpapers, window, goal } = drawn(overview);
+    const all = [...wallpapers.map(({ rect }) => rect), ...windows.map(window), goal()];
     return all.map((at) => {
       assert.ok(at);
       return at;
@@ -483,36 +491,136 @@ test("the wallpaper is behind it, darkened and over the whole screen", () => {
   assert.equal(back.rect, undefined);
 });
 
-test("going to a tiled window scrolls only when it is not whole in view", () => {
-  // Four tiles of 600 px: three fit.
-  const { wm, overview, windows } = setup([[1, 100], [1, 300], [1, 500], [1, 700]]);
-  const [workspace] = wm.workspacesOn(OUTPUT);
-  workspace.setTiled(true);
+/** Eight tiles of 600 px in a row; `clickAt` clicks a spot on one (0..1), or beside it. */
+function tiledOverview() {
+  const desktop = setup([1, 2, 3, 4, 5, 6, 7, 8].map((at) => [1, at * 100]));
+  const { wm, overview } = desktop;
+  wm.workspacesOn(OUTPUT)[0].setTiled(true);
   frames(1000);
-  const left = (window: WaylandWindow) => Number(window.state[WINDOW_STATE_RECT]().x);
-  const goTo = (window: WaylandWindow) => {
+  const open = () => {
     overview.toggle(OUTPUT);
     frames(1500);
-    const at = drawn(overview).window(window);
-    assert.ok(at);
-    for (const state of ["pressed", "released"]) {
-      send({ kind: "pointerButton", button: 272, buttonName: "left", state, position: at });
-    }
+  };
+  const closed = () => {
     frames(1500);
     assert.equal(draw(overview), null);
-    assert.ok(focused.has(window.id));
   };
-  const whole = (window: WaylandWindow) => left(window) >= 0 && left(window) + 600 <= WIDTH;
-  const before = windows.map(left);
-  const shown = windows.filter(whole);
-  assert.equal(shown.length, 3);
-  for (const window of shown) {
-    goTo(window);
-    assert.deepEqual(windows.map(left), before);
+  const clickAt = (window: WaylandWindow, share: number) => {
+    open();
+    const at = drawn(overview).window(window);
+    assert.ok(at);
+    const position = { x: at.x + (share - 0.5) * 600 * ZOOM, y: at.y };
+    for (const state of ["pressed", "released"]) {
+      send({ kind: "pointerButton", button: 272, buttonName: "left", state, position });
+    }
+    closed();
+  };
+  const left = (window: WaylandWindow) => Number(window.state[WINDOW_STATE_RECT]().x);
+  return { ...desktop, open, closed, clickAt, left };
+}
+const [TILE_LEFT, TILE_RIGHT] = [12, WIDTH - 12 - 600];
+
+test("a click on a tile brings the clicked spot towards the middle", () => {
+  const { windows, clickAt, left } = tiledOverview();
+  const [, , c, d] = windows;
+  clickAt(c, 0.9);
+  near(left(c), TILE_LEFT);
+  assert.ok(focused.has(c.id));
+  clickAt(d, 0.1);
+  near(left(d), TILE_RIGHT);
+  // Also when it is whole in view already.
+  clickAt(d, 0.9);
+  near(left(d), TILE_LEFT);
+});
+
+test("the frame shows what a click or Return brings on the screen", () => {
+  const { overview, windows, open, closed, left } = tiledOverview();
+  const [, , , d, e] = windows;
+  open();
+  const at = drawn(overview).window(d);
+  assert.ok(at);
+  const hover = (share: number) => {
+    const position = { x: at.x + (share - 0.5) * 600 * ZOOM, y: at.y };
+    send({ kind: "pointerMotion", position, delta: { x: 1, y: 0 } });
+    frames(1000);
+    const goal = drawn(overview).goal();
+    assert.ok(goal);
+    return goal;
+  };
+  // The tile is at that end of it, 12 px (and the frame's distance) from its edge.
+  const tile = (goal: { x: number }) => (at.x - goal.x) / ZOOM + WIDTH / 2 - 300;
+  near(tile(hover(0.1)), TILE_RIGHT, 2);
+  const goal = hover(0.9);
+  near(tile(goal), TILE_LEFT, 2);
+  near(goal.width, WIDTH * ZOOM + 14);
+  near(goal.y, HEIGHT / 2);
+  // With the keys as well, and then it opens up into the screen.
+  press("Right");
+  frames(1000);
+  const next = drawn(overview);
+  near(((next.window(e)?.x ?? 0) - (next.goal()?.x ?? 0)) / ZOOM + WIDTH / 2 - 300, TILE_RIGHT, 2);
+  hover(0.1);
+  press("Return");
+  frames(1500 / 8);
+  const leaving = draw(overview)?.goal();
+  assert.ok(leaving && leaving.width > WIDTH * 0.6);
+  closed();
+  // Where the frame was, not where the keys alone would go.
+  near(left(d), TILE_RIGHT);
+});
+
+test("a second frame is on the window picked with the keys, until the pointer moves", () => {
+  const { overview, windows } = openOverview();
+  assert.equal(drawn(overview).frames.length, 1);
+  press("Down");
+  frames(1000);
+  const after = drawn(overview);
+  const picked = after.picked(windows);
+  assert.ok(picked);
+  assert.equal(after.frames.length, 2);
+  near(after.frames[1].x, after.window(picked)?.x as number);
+  const at = after.window(windows[3]);
+  assert.ok(at);
+  send({ kind: "pointerMotion", position: { x: at.x, y: at.y }, delta: { x: 1, y: 0 } });
+  frames(1000);
+  assert.equal(drawn(overview).frames.length, 1);
+});
+
+test("beside the windows the frame is the workspace itself", () => {
+  const { overview } = openOverview();
+  const second = drawn(overview).wallpapers[1].rect;
+  assert.ok(second);
+  const position = { x: second.x + 3, y: second.y + 3 };
+  send({ kind: "pointerMotion", position, delta: { x: 1, y: 0 } });
+  frames(1000);
+  near(drawn(overview).goal()?.y, second.y + second.height / 2);
+  near(drawn(overview).goal()?.x, second.x + second.width / 2);
+});
+
+test("a click in the gap between two tiles goes to the nearer one", () => {
+  const { windows, clickAt, left } = tiledOverview();
+  const [, , c, d] = windows;
+  clickAt(c, 1 + 3 / 600);
+  assert.ok(focused.has(c.id));
+  near(left(c), TILE_LEFT);
+  focused.clear();
+  clickAt(c, 1 + 9 / 600);
+  assert.ok(focused.has(d.id));
+  near(left(d), TILE_RIGHT);
+});
+
+test("a tile picked with the keys comes in at the side it is on", () => {
+  const { windows, open, closed, clickAt, left } = tiledOverview();
+  const [a, , , , e] = windows;
+  clickAt(a, 0.1);
+  open();
+  for (let i = 0; i < 4; i++) {
+    press("Right");
   }
-  const hidden = windows.find((window) => !whole(window)) as WaylandWindow;
-  goTo(hidden);
-  assert.ok(whole(hidden));
+  press("Return");
+  closed();
+  assert.ok(focused.has(e.id));
+  near(left(e), TILE_RIGHT);
 });
 
 test("a pinch zooms about the cursor and all the way in enters", () => {

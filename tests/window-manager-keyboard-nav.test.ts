@@ -10,6 +10,7 @@ import type {
 } from "../packages/shoji_wm/src/types";
 import {
   HybridWindowManager,
+  type TilePan,
   WINDOW_STATE_RECT,
 } from "../packages/config/src/window-manager";
 
@@ -105,7 +106,11 @@ function start(...outputs: OutputStateSnapshot[]) {
 
 let nextId = 0;
 
-function openWindow(width = 900, isResizable = true): WaylandWindow {
+function openWindow(
+  width = 900,
+  isResizable = true,
+  sizeConstraints: object = { min: { width: 100, height: 100 } },
+): WaylandWindow {
   nextId += 1;
   const id = `window-${nextId}`;
   const area = { x: 0, y: 0, width, height: 600 };
@@ -127,7 +132,7 @@ function openWindow(width = 900, isResizable = true): WaylandWindow {
     isFullscreen: false,
     isXwayland: false,
     decoration: {},
-    sizeConstraints: { min: { width: 100, height: 100 } },
+    sizeConstraints,
     isResizable,
     isTransient: false,
     interaction: {},
@@ -322,4 +327,152 @@ test("a minimized active window does not get the keyboard back", () => {
   assert.equal(focused(), undefined);
   wm.switchWorkspaceTo("DP-1", 1);
   assert.equal(focused(), a.id);
+});
+
+// Where going to a tile puts it, and the key that halves the screen. The
+// screen is 1600 wide: tiles go from 12 to 1588, two halves are 782 each.
+
+const HALF = 782;
+const [AT_LEFT, AT_RIGHT] = [12, 12 + HALF + 12];
+
+function row(count: number, ...constraints: object[]) {
+  start(ONE());
+  pointerTo(800, 500, "DP-1");
+  wm.toggleCurrentWorkspaceTiling();
+  const windows = Array.from({ length: count }, (_, index) =>
+    openWindow(900, true, constraints[index]),
+  );
+  for (const window of windows) {
+    resize(window, HALF);
+  }
+  return windows;
+}
+
+const place = (window: WaylandWindow) => [rectOf(window).x, rectOf(window).width];
+const goTo = (window: WaylandWindow, pan: TilePan) =>
+  wm.activateWindowById(window.id, { instant: true, pan });
+
+/** As the edge of a window dragged to this width leaves it. */
+function resize(window: WaylandWindow, width: number) {
+  for (const phase of ["start", "end"]) {
+    wm.onWindowResize({
+      window,
+      phase,
+      currentRect: { ...rectOf(window), width },
+    } as unknown as Parameters<HybridWindowManager["onWindowResize"]>[0]);
+  }
+}
+
+test("a click puts a tile where the clicked spot is closest to the middle", () => {
+  const [a, b, c, d] = row(4);
+  // Either side of the gap between b and c shows both.
+  goTo(b, { clickedAt: 0.9 });
+  assert.deepEqual([place(b)[0], place(c)[0]], [AT_LEFT, AT_RIGHT]);
+  goTo(a, { clickedAt: 0.1 });
+  goTo(c, { clickedAt: 0.1 });
+  assert.deepEqual([place(b)[0], place(c)[0]], [AT_LEFT, AT_RIGHT]);
+  // Also when it is whole in view already.
+  goTo(c, { clickedAt: 0.9 });
+  assert.deepEqual([place(c)[0], place(d)[0]], [AT_LEFT, AT_RIGHT]);
+  // The ends of the row stay at the ends of the screen.
+  goTo(d, { clickedAt: 0.9 });
+  assert.equal(place(d)[0], AT_RIGHT);
+  goTo(a, { clickedAt: 0.1 });
+  assert.equal(place(a)[0], AT_LEFT);
+});
+
+test("without a click a tile goes beside a neighbor it fits with, the shorter way", () => {
+  const [a, b, c, d] = row(4);
+  goTo(a, "beside");
+  goTo(c, "beside");
+  assert.deepEqual([place(b)[0], place(c)[0]], [AT_LEFT, AT_RIGHT]);
+  goTo(d, "beside");
+  goTo(b, "beside");
+  assert.deepEqual([place(b)[0], place(c)[0]], [AT_LEFT, AT_RIGHT]);
+  // Next to c it no longer fits; from the right that is the shorter way.
+  resize(c, 1200);
+  goTo(d, "beside");
+  goTo(b, "beside");
+  assert.deepEqual([place(a)[0], place(b)[0]], [AT_LEFT, AT_RIGHT]);
+});
+
+test("the cursor goes along to a tile that ends up elsewhere", () => {
+  const [, b, c] = row(4);
+  // Between two halves.
+  pointerTo(800, 500, "DP-1");
+  warps.length = 0;
+  goTo(c, "beside");
+  assert.deepEqual(warps.at(-1), centerOf(c));
+  warps.length = 0;
+  goTo(b, { clickedAt: 0.1 });
+  assert.deepEqual(warps.at(-1), centerOf(b));
+  // The dock's jumps leave it alone.
+  warps.length = 0;
+  goTo(c, "center");
+  assert.equal(warps.length, 0);
+});
+
+test("Super+H halves the screen between the two tiles nearest its middle", () => {
+  const [a, b, c, d] = row(4);
+  for (const window of [a, b, c, d]) {
+    resize(window, 385);
+  }
+  goTo(a, "beside");
+  wm.halveMiddleTiles();
+  assert.deepEqual([place(b), place(c)], [[AT_LEFT, HALF], [AT_RIGHT, HALF]]);
+  // a went out of the screen: the keyboard goes to the one beside it.
+  assert.equal(focused(), b.id);
+});
+
+test("Super+H: of two as far from the middle, the focused one", () => {
+  const [a, b, c] = row(3);
+  for (const window of [a, b, c]) {
+    resize(window, 517);
+  }
+  goTo(c, "beside");
+  wm.halveMiddleTiles();
+  assert.deepEqual([place(b), place(c)], [[AT_LEFT, HALF], [AT_RIGHT, HALF]]);
+  assert.equal(focused(), c.id);
+});
+
+test("Super+H keeps to what the clients allow", () => {
+  const tall = { height: 100 };
+  const [a, b] = row(2, { min: { width: 1000, ...tall } });
+  wm.halveMiddleTiles();
+  assert.deepEqual([place(a), place(b)], [[AT_LEFT, 1000], [1024, 564]]);
+  const [c, d] = row(2, {}, { max: { width: 400, height: 2000 } });
+  wm.halveMiddleTiles();
+  assert.deepEqual([place(c), place(d)], [[AT_LEFT, 1164], [1188, 400]]);
+  // Too wide together: the focused one is whole in view.
+  const [, f] = row(2, { min: { width: 1000, ...tall } }, { min: { width: 900, ...tall } });
+  wm.halveMiddleTiles();
+  assert.deepEqual(place(f), [688, 900]);
+});
+
+test("Super+H gives a tile alone on screen half of it", () => {
+  const maximize = (window: WaylandWindow) =>
+    wm.onWindowMaximizeRequest({
+      window,
+      maximized: true,
+    } as Parameters<HybridWindowManager["onWindowMaximizeRequest"]>[0]);
+  const [only] = row(1);
+  maximize(only);
+  assert.ok(rectOf(only).width > 1500);
+  wm.halveMiddleTiles();
+  assert.deepEqual(place(only), [AT_LEFT, HALF]);
+  // Beside the neighbor that fits, out of sight until then.
+  const [a, b, c] = row(3);
+  resize(c, 1200);
+  maximize(b);
+  wm.halveMiddleTiles();
+  assert.deepEqual([place(a), place(b)], [[AT_LEFT, HALF], [AT_RIGHT, HALF]]);
+  assert.equal(focused(), b.id);
+});
+
+test("Super+H leaves a floating workspace alone", () => {
+  const [a, b] = row(2);
+  wm.toggleCurrentWorkspaceTiling();
+  const before = [place(a), place(b)];
+  wm.halveMiddleTiles();
+  assert.deepEqual([place(a), place(b)], before);
 });

@@ -198,8 +198,26 @@ const TILE_DRAG_WORKSPACE_EDGE_PX = 80;
 const TILE_DRAG_WORKSPACE_SWITCH_INTERVAL_MS = 420;
 const TILE_GAP = 12;
 const TILE_MARGIN = 12;
+// The share of the screen a tile of unknown width takes, its part of the gaps
+// included: two at 0.5 fill it side by side.
 const TILE_WIDTH_RATIO = 0.5;
 const TILE_MIN_WIDTH = 240;
+
+/**
+ * Where going to a tile puts it on the screen; a maximized one is always in the
+ * middle.
+ * - "ifNeeded": no further than to have the whole of it in view.
+ * - "beside": at the left or the right end, next to a neighbor when both fit,
+ *   whichever is the shorter way.
+ * - `clickedAt` (0..1 along its width): at the end that brings this spot
+ *   closest to the middle, so a click between two tiles shows both.
+ */
+export type TilePan =
+  | "center"
+  | "ifNeeded"
+  | "beside"
+  | { clickedAt: number };
+
 // Fractional-scale rounding can leave a tile a hair past the screen edge;
 // overflow at or below this is "fully visible" for the focus-key pan step.
 const TILE_FOCUS_OVERFLOW_EPSILON = 1;
@@ -1795,6 +1813,19 @@ export class HybridWindowManager {
   }
 
   /**
+   * The two tiles nearest the middle of the screen fill it, half each; one
+   * alone on it, as a maximized one, gets half of it.
+   */
+  public halveMiddleTiles() {
+    const workspace = this.getCurrentWorkspace();
+    if (this.isGrabbing || !workspace?.halveMiddleTiles()) {
+      return;
+    }
+    this.applyWorkspaceStackPolicy(workspace);
+    this.warpCursorToWindow(workspace, workspace.activeFocusTarget());
+  }
+
+  /**
    * `focusTile` that breaks through the end of the row: pressed there, focus
    * goes on to the monitor beside this one (`adjacentMonitor`), to the tile
    * there nearest the side it comes in by. A tile sticking out of the screen
@@ -2036,7 +2067,7 @@ export class HybridWindowManager {
     stopRectAnimation(window, WINDOW_STATE_RECT);
     window.state[WINDOW_STATE_RECT].set(fromRect);
     if (target.isTiled && target.shouldTile(window)) {
-      target.panToWindow(window, { center: false });
+      target.panToWindow(window, { pan: "ifNeeded" });
     } else {
       playRectAnimation(
         window,
@@ -2611,10 +2642,11 @@ export class HybridWindowManager {
        */
       instant?: boolean;
       /**
-       * In a tiled workspace: "center" (the default) always scrolls the
-       * window to the middle, "ifNeeded" only when it is not whole in view.
+       * Where a tiled workspace scrolls to; the middle by default. With the
+       * others the cursor goes along when it would end up beside the window,
+       * as focus follows it there.
        */
-      pan?: "center" | "ifNeeded";
+      pan?: TilePan;
     } = {},
   ): boolean {
     const window = this.findWindowById(windowId);
@@ -2659,12 +2691,22 @@ export class HybridWindowManager {
     if (workspace.isTiled) {
       workspace.panToWindow(window, {
         animate: !instant,
-        center: options.pan !== "ifNeeded" || !workspace.showsWholeTile(window),
+        pan: options.pan,
       });
     }
 
     // Focus last so it overrides switchWorkspaceTo's focusActiveWindow().
     window.focus();
+    if (
+      workspace.isTiled &&
+      workspace.shouldTile(window) &&
+      (options.pan ?? "center") !== "center"
+    ) {
+      // The caller may have held the pointer in a grab until now.
+      this.lastPointerPosition =
+        COMPOSITOR.cursor.getPosition() ?? this.lastPointerPosition;
+      this.warpCursorToWindow(workspace, window);
+    }
     return true;
   }
 
@@ -5070,6 +5112,94 @@ export class Workspace {
     this.applyLayout();
   }
 
+  /**
+   * Make the two tiles on screen nearest its middle fill it side by side, half
+   * each. A client that cannot be that narrow or that wide keeps its limit and
+   * the other one takes the rest. The keyboard goes to the nearer of the two
+   * when it was on neither. A tile alone on screen, as a maximized one, gets
+   * half of it. False without tiles on screen.
+   */
+  public halveMiddleTiles(): boolean {
+    const tileable = this.tileableWindows();
+    if (
+      !this.isTiled ||
+      this.draggingWindowId !== null ||
+      tileable.some((window) => window.state[WINDOW_STATE_FULLSCREEN]())
+    ) {
+      return false;
+    }
+    const viewportRect = this.tileViewportRect();
+    const viewportWidth = read(viewportRect.width);
+    const pair = tileable
+      .map((window, index) => {
+        const left =
+          this.tileLeftForIndex(tileable, index, viewportRect) -
+          this.scrollOffset;
+        const right = left + this.tileWidthForWindow(window, viewportRect);
+        return {
+          window,
+          index,
+          shown: Math.min(right, viewportWidth) - Math.max(left, 0),
+          away: Math.abs((left + right) / 2 - viewportWidth / 2),
+        };
+      })
+      .filter(({ shown }) => shown > TILE_FOCUS_OVERFLOW_EPSILON)
+      .sort((a, b) =>
+        // As far on either side of the middle: the focused one.
+        Math.abs(a.away - b.away) > TILE_FOCUS_OVERFLOW_EPSILON
+          ? a.away - b.away
+          : Number(b.window.id === this.activeWindowId) -
+            Number(a.window.id === this.activeWindowId),
+      )
+      .slice(0, 2)
+      .sort((a, b) => a.index - b.index);
+    if (pair.length === 0) {
+      return false;
+    }
+
+    this.stopKineticScroll();
+    const [first, second] = pair.map(({ window }) => window);
+    for (const { window } of pair) {
+      if (window.state[WINDOW_STATE_MAXIMIZED]()) {
+        window.state[WINDOW_STATE_MAXIMIZED].set(false);
+        window.state[WINDOW_STATE_RESTORE_RECT].set(null);
+        window.unmaximize();
+      }
+    }
+    const allowed = (window: WaylandWindow, width: number) => {
+      const min = this.minTileWidth(window, viewportRect);
+      return clamp(width, min, Math.max(min, this.maxTileWidth(window)));
+    };
+    const both = viewportWidth - TILE_GAP;
+    if (!second) {
+      this.tileWidthByWindowId.set(first.id, allowed(first, both / 2));
+      this.activeWindowId = first.id;
+      this.scrollToWindow(first, { pan: "beside" });
+      this.applyLayout();
+      this.focusActiveWindow();
+      return true;
+    }
+    const secondWidth = allowed(second, both - allowed(first, both / 2));
+    this.tileWidthByWindowId.set(first.id, allowed(first, both - secondWidth));
+    this.tileWidthByWindowId.set(second.id, secondWidth);
+
+    const active = tileable.findIndex(
+      (window) => window.id === this.activeWindowId,
+    );
+    const target = active >= 0 && active <= pair[0].index ? first : second;
+    this.activeWindowId = target.id;
+    this.scrollOffset = this.tileLeftForIndex(
+      tileable,
+      pair[0].index,
+      viewportRect,
+    );
+    // Only when their limits keep both from fitting.
+    this.scrollToWindow(target);
+    this.applyLayout();
+    this.focusActiveWindow();
+    return true;
+  }
+
   /** Layout slot reserved for the tile being dragged, or null when not dragging. */
   public draggingSlotRect(): ManagedWindowRect | null {
     return this.draggingWindowId ? this.lastDraggingSlotRect : null;
@@ -5181,13 +5311,14 @@ export class Workspace {
   }
 
   /**
-   * "Go to this window": center the target in the viewport (overriding the
-   * normal `scrollToWindow` which is a no-op when already visible) and animate
-   * the layout. Used by dock clicks and any other "jump to window" gesture.
+   * "Go to this window": center the target in the viewport, or place it as
+   * `pan` says (overriding the normal `scrollToWindow` which is a no-op when
+   * already visible) and animate the layout. Used by dock clicks and any other
+   * "jump to window" gesture.
    */
   public panToWindow(
     window: WaylandWindow,
-    options: { animate?: boolean; center?: boolean } = {},
+    options: { animate?: boolean; pan?: TilePan } = {},
   ) {
     if (!this.isTiled) {
       return;
@@ -5196,21 +5327,8 @@ export class Workspace {
       return;
     }
     this.activeWindowId = window.id;
-    this.scrollToWindow(window, { force: options.center ?? true });
+    this.scrollToWindow(window, { pan: options.pan ?? "center" });
     this.applyLayout({ animate: options.animate ?? true });
-  }
-
-  /** Whether the scroll position shows the whole of a tile. */
-  public showsWholeTile(window: WaylandWindow): boolean {
-    const tileable = this.tileableWindows();
-    const index = tileable.findIndex((current) => current.id === window.id);
-    if (index < 0) {
-      return false;
-    }
-    const viewportRect = this.tileViewportRect();
-    const left = this.tileLeftForIndex(tileable, index, viewportRect) - this.scrollOffset;
-    const right = left + this.tileWidthForWindow(window, viewportRect);
-    return left > -1 && right < read(viewportRect.width) + 1;
   }
 
   public focusWindowUnderPointer(
@@ -6235,7 +6353,7 @@ export class Workspace {
 
   private scrollToWindow(
     window: WaylandWindow,
-    options: { force?: boolean } = {},
+    options: { pan?: TilePan } = {},
   ) {
     this.stopKineticScroll();
 
@@ -6245,25 +6363,99 @@ export class Workspace {
       return;
     }
 
+    this.scrollOffset = this.scrollOffsetFor(
+      tileable,
+      index,
+      options.pan ?? "ifNeeded",
+    );
+    this.clampScrollOffset(tileable.length);
+  }
+
+  /** How far to the right going to `window` scrolls; nothing is moved. */
+  public scrollDistanceTo(window: WaylandWindow, pan: TilePan): number {
+    const tileable = this.isTiled ? this.tileableWindows() : [];
+    const index = tileable.findIndex((current) => current.id === window.id);
+    if (index < 0 || window.state[WINDOW_STATE_FULLSCREEN]()) {
+      return 0;
+    }
+    const viewportRect = this.tileViewportRect();
+    const maxScrollOffset = Math.max(
+      0,
+      this.tileContentWidth(tileable, viewportRect) - read(viewportRect.width),
+    );
+    const offset = this.scrollOffsetFor(tileable, index, pan);
+    return clamp(offset, 0, maxScrollOffset) - this.scrollOffset;
+  }
+
+  private scrollOffsetFor(
+    tileable: WaylandWindow[],
+    index: number,
+    pan: TilePan,
+  ): number {
+    const window = tileable[index];
     const viewportRect = this.tileViewportRect();
     const viewportWidth = read(viewportRect.width);
     const windowLeft = this.tileLeftForIndex(tileable, index, viewportRect);
     const windowRight =
       windowLeft + this.tileWidthForWindow(window, viewportRect);
 
-    if (window.state[WINDOW_STATE_MAXIMIZED]() || options.force) {
-      // Center the window in the viewport. `force` is set by dock-style "go to
+    if (window.state[WINDOW_STATE_MAXIMIZED]() || pan === "center") {
+      // Center the window in the viewport. "center" is for dock-style "go to
       // this window" requests where we always want a visible pan, even when
       // the target is already on-screen.
-      this.scrollOffset =
-        windowLeft + (windowRight - windowLeft) / 2 - viewportWidth / 2;
-    } else if (windowLeft < this.scrollOffset) {
-      this.scrollOffset = windowLeft;
-    } else if (windowRight > this.scrollOffset + viewportWidth) {
-      this.scrollOffset = windowRight - viewportWidth;
+      return windowLeft + (windowRight - windowLeft) / 2 - viewportWidth / 2;
     }
+    if (pan !== "ifNeeded") {
+      return this.sideScrollOffset(tileable, index, pan);
+    }
+    if (windowLeft < this.scrollOffset) {
+      return windowLeft;
+    }
+    if (windowRight > this.scrollOffset + viewportWidth) {
+      return windowRight - viewportWidth;
+    }
+    return this.scrollOffset;
+  }
 
-    this.clampScrollOffset(tileable.length);
+  /** The scroll offset with a tile at the left or the right end of the screen. */
+  private sideScrollOffset(
+    tileable: WaylandWindow[],
+    index: number,
+    pan: "beside" | { clickedAt: number },
+  ): number {
+    const viewportRect = this.tileViewportRect();
+    const viewportWidth = read(viewportRect.width);
+    const maxScrollOffset = Math.max(
+      0,
+      this.tileContentWidth(tileable, viewportRect) - viewportWidth,
+    );
+    const left = this.tileLeftForIndex(tileable, index, viewportRect);
+    const width = this.tileWidthForWindow(tileable[index], viewportRect);
+    const atLeft = clamp(left, 0, maxScrollOffset);
+    const atRight = clamp(left + width - viewportWidth, 0, maxScrollOffset);
+    const closest = (offsets: number[], to: number) =>
+      offsets.reduce((best, offset) =>
+        Math.abs(offset - to) < Math.abs(best - to) ? offset : best,
+      );
+
+    if (pan !== "beside") {
+      return closest(
+        [atLeft, atRight],
+        left + width * pan.clickedAt - viewportWidth / 2,
+      );
+    }
+    const fitsWith = (neighbor: WaylandWindow | undefined) =>
+      neighbor !== undefined &&
+      width + TILE_GAP + this.tileWidthForWindow(neighbor, viewportRect) <=
+        viewportWidth + TILE_FOCUS_OVERFLOW_EPSILON;
+    const withNeighbor = [
+      ...(fitsWith(tileable[index + 1]) ? [atLeft] : []),
+      ...(fitsWith(tileable[index - 1]) ? [atRight] : []),
+    ];
+    return closest(
+      withNeighbor.length > 0 ? withNeighbor : [atLeft, atRight],
+      this.scrollOffset,
+    );
   }
 
   private clampScrollOffset(tileCount: number) {
@@ -6337,7 +6529,7 @@ export class Workspace {
   private defaultTileWidth(viewportRect: ManagedWindowRect): number {
     return Math.max(
       TILE_MIN_WIDTH,
-      read(viewportRect.width) * TILE_WIDTH_RATIO,
+      (read(viewportRect.width) + TILE_GAP) * TILE_WIDTH_RATIO - TILE_GAP,
     );
   }
 

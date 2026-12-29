@@ -843,6 +843,91 @@ impl Workspace {
         self.apply_layout(LayoutOptions::default());
     }
 
+    /// Make the two tiles on screen nearest its middle fill it side by side,
+    /// half each. A client that cannot be that narrow or that wide keeps its
+    /// limit and the other one takes the rest. The keyboard goes to the nearer
+    /// of the two when it was on neither. A tile alone on screen, as a
+    /// maximized one, gets half of it. False without tiles on screen.
+    pub fn halve_middle_tiles(&mut self) -> bool {
+        let tileable = self.tileable_windows();
+        if !self.is_tiled
+            || self.dragging_window.is_some()
+            || tileable
+                .iter()
+                .any(|window| get(*window, &WINDOW_STATE_FULLSCREEN))
+        {
+            return false;
+        }
+        let viewport = self.tile_viewport_rect();
+        // Index and distance from the middle.
+        let mut pair: Vec<(usize, f64)> = tileable
+            .iter()
+            .enumerate()
+            .filter_map(|(index, window)| {
+                let left =
+                    self.tile_left_for_index(&tileable, index, viewport) - self.scroll_offset;
+                let right = left + self.tile_width_for_window(*window, viewport);
+                let shown = right.min(viewport.width) - left.max(0.0);
+                (shown > TILE_FOCUS_OVERFLOW_EPSILON)
+                    .then(|| (index, ((left + right) / 2.0 - viewport.width / 2.0).abs()))
+            })
+            .collect();
+        let active = tileable
+            .iter()
+            .position(|window| Some(*window) == self.active_window);
+        pair.sort_by(|a, b| {
+            // As far on either side of the middle: the focused one.
+            if (a.1 - b.1).abs() > TILE_FOCUS_OVERFLOW_EPSILON {
+                a.1.total_cmp(&b.1)
+            } else {
+                (Some(b.0) == active).cmp(&(Some(a.0) == active))
+            }
+        });
+        pair.truncate(2);
+        pair.sort_by_key(|(index, _)| *index);
+        let Some(&(first_index, _)) = pair.first() else {
+            return false;
+        };
+
+        self.stop_kinetic_scroll();
+        let first = tileable[first_index];
+        let second = pair.get(1).map(|(index, _)| tileable[*index]);
+        for window in [Some(first), second].into_iter().flatten() {
+            if get(window, &WINDOW_STATE_MAXIMIZED) {
+                set(window, &WINDOW_STATE_MAXIMIZED, false);
+                set(window, &WINDOW_STATE_RESTORE_RECT, None);
+                window.unmaximize();
+            }
+        }
+        let allowed = |window: Window, width: f64| {
+            let min = self.min_tile_width(window, viewport);
+            clamp(width, min, min.max(self.max_tile_width(window)))
+        };
+        let both = viewport.width - TILE_GAP;
+        let half = allowed(first, both / 2.0);
+        let second = second.map(|second| (second, allowed(second, both - half)));
+        let first_width = second.map_or(half, |(_, width)| allowed(first, both - width));
+        self.tile_width_by_window.insert(first, first_width);
+        let target = match second {
+            Some((second, width)) => {
+                self.tile_width_by_window.insert(second, width);
+                if active.is_some_and(|active| active <= first_index) {
+                    first
+                } else {
+                    second
+                }
+            }
+            None => first,
+        };
+        self.active_window = Some(target);
+        self.scroll_offset = self.tile_left_for_index(&tileable, first_index, viewport);
+        // Only when their limits keep both from fitting.
+        self.scroll_to_window(target, false);
+        self.apply_layout(LayoutOptions::default());
+        self.focus_active_window();
+        true
+    }
+
     pub fn dragging_slot_rect(&self) -> Option<Rect> {
         self.dragging_window.and(self.last_dragging_slot_rect)
     }
@@ -1960,7 +2045,7 @@ impl Workspace {
 }
 
 fn default_tile_width(viewport: Rect) -> f64 {
-    TILE_MIN_WIDTH.max(viewport.width * TILE_WIDTH_RATIO)
+    TILE_MIN_WIDTH.max((viewport.width + TILE_GAP) * TILE_WIDTH_RATIO - TILE_GAP)
 }
 
 fn is_transient_child_of(child: Window, parent: Window) -> bool {

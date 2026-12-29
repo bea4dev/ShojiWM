@@ -646,6 +646,9 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
     bind("tile-focus-right", "Super+Right", false, |wm| {
         wm.focus_tile(1)
     });
+    // The two tiles nearest the middle of the screen side by side, half each;
+    // one alone on it (maximized) gets half of it.
+    bind("tile-halve", "Super+H", false, |wm| wm.halve_middle_tiles());
     bind(
         "tile-focus-left-or-monitor",
         "Super+Ctrl+Left",
@@ -1587,6 +1590,26 @@ mod tests {
             second.managed_window.rect.unwrap(),
         );
         assert!(second.x > first.x, "{first:?} {second:?}");
+
+        // Half of the screen each, the gap between them included.
+        assert!(
+            runtime
+                .invoke_key_binding("tile-halve", now as u64)
+                .unwrap()
+                .invoked
+        );
+        settle(&mut runtime, &mut now, &["w1", "w2"]);
+        let [first, second] = ["w1", "w2"].map(|id| {
+            runtime
+                .evaluate_cached_window(id, None, now as u64, true)
+                .unwrap()
+                .managed_window
+                .rect
+                .unwrap()
+        });
+        let half = (1920.0 - 24.0 - 12.0) / 2.0;
+        assert_eq!((first.x, first.width), (12.0, half));
+        assert_eq!((second.x, second.width), (12.0 + half + 12.0, half));
 
         // Keyboard navigation and workspace switching run without trouble.
         for binding in [

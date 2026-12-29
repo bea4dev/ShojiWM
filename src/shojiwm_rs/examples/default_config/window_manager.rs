@@ -156,6 +156,8 @@ const TILE_DRAG_WORKSPACE_EDGE_PX: f64 = 80.0;
 const TILE_DRAG_WORKSPACE_SWITCH_INTERVAL_MS: u64 = 420;
 pub const TILE_GAP: f64 = 12.0;
 pub const TILE_MARGIN: f64 = 12.0;
+/// The share of the screen a tile of unknown width takes, its part of the gaps
+/// included: two at 0.5 fill it side by side.
 pub const TILE_WIDTH_RATIO: f64 = 0.5;
 pub const TILE_MIN_WIDTH: f64 = 240.0;
 /// Fractional-scale rounding can leave a tile a hair past the screen edge.
@@ -1728,6 +1730,20 @@ impl HybridWindowManager {
             let target = self.ws(id).active_focus_target();
             self.warp_cursor_to_window(id, target, None);
         }
+    }
+
+    /// The two tiles nearest the middle of the screen fill it, half each; one
+    /// alone on it, as a maximized one, gets half of it.
+    pub fn halve_middle_tiles(&mut self) {
+        let Some(id) = self.current_workspace() else {
+            return;
+        };
+        if self.is_grabbing || !self.ws(id).halve_middle_tiles() {
+            return;
+        }
+        self.apply_workspace_stack_policy(Some(id));
+        let target = self.ws(id).active_focus_target();
+        self.warp_cursor_to_window(id, target, None);
     }
 
     /// `focus_tile` that breaks through the end of the row: pressed there,
