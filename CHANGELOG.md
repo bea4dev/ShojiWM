@@ -39,6 +39,8 @@ The list covers the main changes since `0.0.1-alpha`.
   keyboard shortcuts inhibit, and the KDE Plasma protocols plasmashell needs. A
   key binding with `inhibited: true` still fires while a client inhibits
   shortcuts.
+- `COMPOSITOR.quit()` and `COMPOSITOR.reload()`. `COMPOSITOR.key.builtin` turns off
+  the built-in `Super` + `Shift` + `Q` (quit) and `Super` + `Shift` + `R` (reload).
 - A NixOS module and flake.
 
 ### Changed

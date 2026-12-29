@@ -442,6 +442,13 @@ COMPOSITOR.process.service("cliphist-image", {
   restart: "on-exit",
 });
 
+// Shortcuts built into the compositor. `false` turns one off; to use another key,
+// bind it to COMPOSITOR.quit() or COMPOSITOR.reload().
+COMPOSITOR.key.builtin = {
+  quit: true, // Super+Shift+Q
+  reload: true, // Super+Shift+R
+};
+
 COMPOSITOR.key.bind("terminal", "Super+T", () => {
   COMPOSITOR.process.spawn({ command: ["kitty"] });
 });

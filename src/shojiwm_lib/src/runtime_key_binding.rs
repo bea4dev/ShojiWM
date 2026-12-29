@@ -19,6 +19,52 @@ pub(crate) fn set_repeat(repeat: bool) {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct RuntimeKeyBindingConfigUpdate {
     pub entries: Vec<RuntimeKeyBindingEntry>,
+    #[serde(default)]
+    pub builtin: BuiltinShortcuts,
+}
+
+/// Which of the compositor's own shortcuts are on (`COMPOSITOR.key.builtin`). All of them are
+/// until a config says otherwise, so they also work when no config could be loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct BuiltinShortcuts {
+    /// `Super+Shift+Q`
+    pub quit: bool,
+    /// `Super+Shift+R`
+    pub reload: bool,
+}
+
+impl Default for BuiltinShortcuts {
+    fn default() -> Self {
+        Self {
+            quit: true,
+            reload: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuiltinShortcut {
+    Quit,
+    Reload,
+}
+
+impl BuiltinShortcuts {
+    /// The shortcut that pressing `key` triggers, if it is on.
+    pub(crate) fn find(
+        self,
+        modifiers: &ModifiersState,
+        key: Option<xkb::Keysym>,
+    ) -> Option<BuiltinShortcut> {
+        if !modifiers.logo || !modifiers.shift || modifiers.ctrl || modifiers.alt {
+            return None;
+        }
+        match key? {
+            xkb::Keysym::q if self.quit => Some(BuiltinShortcut::Quit),
+            xkb::Keysym::r if self.reload => Some(BuiltinShortcut::Reload),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -532,6 +578,55 @@ fn parse_keysym_name(name: &str) -> Option<xkb::Keysym> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_shortcuts_are_on_until_turned_off() {
+        let update = |json: &str| {
+            serde_json::from_str::<RuntimeKeyBindingConfigUpdate>(json)
+                .unwrap()
+                .builtin
+        };
+        let on = update(r#"{ "entries": [] }"#);
+        assert_eq!(on, BuiltinShortcuts::default());
+        let no_quit = update(r#"{ "entries": [], "builtin": { "quit": false } }"#);
+        let no_reload = update(r#"{ "entries": [], "builtin": { "reload": false } }"#);
+
+        let modifiers = ModifiersState {
+            logo: true,
+            shift: true,
+            ..Default::default()
+        };
+        let (q, r) = (Some(xkb::Keysym::q), Some(xkb::Keysym::r));
+        assert_eq!(on.find(&modifiers, q), Some(BuiltinShortcut::Quit));
+        assert_eq!(on.find(&modifiers, r), Some(BuiltinShortcut::Reload));
+        assert_eq!(no_quit.find(&modifiers, q), None);
+        assert_eq!(no_quit.find(&modifiers, r), Some(BuiltinShortcut::Reload));
+        assert_eq!(no_reload.find(&modifiers, q), Some(BuiltinShortcut::Quit));
+        assert_eq!(no_reload.find(&modifiers, r), None);
+
+        assert_eq!(on.find(&modifiers, Some(xkb::Keysym::t)), None);
+        assert_eq!(on.find(&modifiers, None), None);
+        for other in [
+            ModifiersState {
+                ctrl: true,
+                ..modifiers
+            },
+            ModifiersState {
+                alt: true,
+                ..modifiers
+            },
+            ModifiersState {
+                shift: false,
+                ..modifiers
+            },
+            ModifiersState {
+                logo: false,
+                ..modifiers
+            },
+        ] {
+            assert_eq!(on.find(&other, q), None);
+        }
+    }
 
     fn entry(shortcut: &str, on: RuntimeKeyBindingPhase) -> RuntimeKeyBindingEntry {
         RuntimeKeyBindingEntry {

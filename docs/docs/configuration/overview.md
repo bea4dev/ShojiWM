@@ -47,8 +47,9 @@ Press **`Super` + `Shift` + `R`** to apply config edits to the running session �
 no restart needed. This is the edit loop for everything in this section: save
 the file, hit the shortcut, see the result.
 
-- The shortcut is **built into the compositor**, not defined by your config, so
-  it always works — even when your config is broken.
+- The shortcut is **built into the compositor**, so it works even when ShojiWM
+  started with a broken config. A config can
+  [turn it off](./keybindings-and-pointer.md#quit-and-reload).
 - If the new config fails to load (a type error, an exception at import time,
   …), the **previous config keeps running** and an error report is shown on
   screen. Fix the file and press `Super` + `Shift` + `R` again.

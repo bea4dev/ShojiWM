@@ -2646,6 +2646,22 @@ fn op_shoji_power(
     Ok(())
 }
 
+/// `COMPOSITOR.quit`.
+#[op2(fast)]
+fn op_shoji_quit(state: &mut OpState) {
+    if let Some(host) = isolate_host(state) {
+        host.send(shojiwm_lib::runtime_api::HostMessage::Quit);
+    }
+}
+
+/// `COMPOSITOR.reload`.
+#[op2(fast)]
+fn op_shoji_reload(state: &mut OpState) {
+    if let Some(host) = isolate_host(state) {
+        host.send(shojiwm_lib::runtime_api::HostMessage::Reload);
+    }
+}
+
 /// `COMPOSITOR.portal.onSourcePick`'s answer to pick `id`: `kind` is
 /// `"source"` (with `source`, an output name or window id), `"cancelled"` or
 /// `"unhandled"`.
@@ -2803,6 +2819,8 @@ extension!(
         op_shoji_wake_compositor,
         op_shoji_output_power,
         op_shoji_power,
+        op_shoji_quit,
+        op_shoji_reload,
         op_shoji_headless_output,
         op_shoji_clear_color,
         op_shoji_input_grab,

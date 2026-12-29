@@ -582,6 +582,98 @@ COMPOSITOR.window.composition = (window) => (
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 
+    /// `COMPOSITOR.key.builtin`, `quit()` and `reload()` reach the compositor, and a config
+    /// that fails to load cannot turn the built-in shortcuts off.
+    #[test]
+    fn typescript_runtime_sends_builtin_shortcuts_quit_and_reload() {
+        let repository_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repository root should exist");
+        let test_dir =
+            std::env::temp_dir().join(format!("shojiwm-builtin-test-{}", std::process::id()));
+        std::fs::create_dir_all(&test_dir).expect("test directory should be created");
+        let launch = |name: &str, extra: &str| {
+            let config_path = test_dir.join(name);
+            std::fs::write(
+                &config_path,
+                format!(
+                    r#"
+import {{ COMPOSITOR, Label }} from "shoji_wm";
+COMPOSITOR.key.builtin = {{ quit: false }};
+COMPOSITOR.key.bind("quit", "F8", () => COMPOSITOR.quit());
+COMPOSITOR.key.bind("reload", "F7", () => COMPOSITOR.reload());
+COMPOSITOR.window.composition = (window) => <Label text={{window.title}} />;
+{extra}
+"#
+                ),
+            )
+            .expect("test config should be written");
+            let args = CommonArgs::parse(
+                &[
+                    "--dev".to_string(),
+                    "--config".to_string(),
+                    config_path.display().to_string(),
+                    "--runtime-dir".to_string(),
+                    repository_root.display().to_string(),
+                ],
+                TypeScriptLauncher.extra_args(),
+            );
+            let host = RuntimeHost::detached();
+            let runtime =
+                shojiwm_lib::runtime_api::RuntimeBoot::new(Box::new(TypeScriptLauncher), &args)
+                    .launch(host.clone());
+            (host, runtime)
+        };
+        let builtin = |host: &RuntimeHost| {
+            std::iter::from_fn(|| host.pop())
+                .filter_map(|message| match message {
+                    HostMessage::KeyBindings(update) => {
+                        Some((update.builtin.quit, update.builtin.reload))
+                    }
+                    _ => None,
+                })
+                .last()
+        };
+
+        let (host, mut runtime) = launch("config.tsx", "");
+        runtime.preload().expect("config should preload");
+        runtime.enable().expect("config should enable");
+        assert_eq!(builtin(&host), Some((false, true)));
+        for (binding, quits) in [("reload", false), ("quit", true)] {
+            assert!(runtime.invoke_key_binding(binding, 1).unwrap().invoked);
+            let asked = std::iter::from_fn(|| host.pop())
+                .filter_map(|message| match message {
+                    HostMessage::Quit => Some(true),
+                    HostMessage::Reload => Some(false),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(asked, [quits], "{binding}");
+        }
+
+        for (name, extra) in [
+            ("throws.tsx", r#"throw new Error("broken");"#),
+            ("quits.tsx", "COMPOSITOR.quit();"),
+            ("reloads.tsx", "COMPOSITOR.reload();"),
+        ] {
+            let (host, mut runtime) = launch(name, extra);
+            let failed = runtime.preload().is_err() | runtime.enable().is_err();
+            assert!(failed, "{name}");
+            let _ = runtime.scheduler_tick(1.0);
+            assert!(
+                std::iter::from_fn(|| host.pop()).all(|message| match message {
+                    HostMessage::Quit | HostMessage::Reload => false,
+                    HostMessage::KeyBindings(update) => update.builtin == Default::default(),
+                    _ => true,
+                }),
+                "{name}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
     /// `locked`, `repeat`, `transparent`, `nonConsuming` and `inhibited` reach the compositor
     /// with the binding, and are left off when not asked for.
     #[test]

@@ -151,6 +151,7 @@ pub mod prelude {
         window_stack::{Placement, WindowStack},
     };
     pub use shojiwm_lib::backend::composition::FrontToBack;
+    pub use shojiwm_lib::runtime_key_binding::BuiltinShortcuts;
     pub use shojiwm_lib::ssd::{
         AlignItems, BlendMode, BoxShadow, Color, EffectRegion, ImageFit, JustifyContent,
         LowResolutionInput, Overflow, PartialRedraw, PointerEvents, PopupAlign, PopupCollision,

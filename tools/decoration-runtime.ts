@@ -322,6 +322,7 @@ import {
   installAssetResolverBridge,
   installOverlayBridge,
   installSessionLockBridge,
+  discardBuiltinShortcuts,
   installKeyBridge,
   installProcessResolverBridge,
   installRuntimeHooks,
@@ -864,7 +865,7 @@ interface EvaluateSuccess {
   actions?: RuntimeWindowAction[];
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -918,7 +919,7 @@ interface SchedulerTickSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -933,7 +934,7 @@ interface WindowClosedSuccess {
   kind: "windowClosed";
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1018,7 +1019,7 @@ interface InvokeHandlerSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1040,7 +1041,7 @@ interface InvokeKeyBindingSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1063,7 +1064,7 @@ interface WindowResizeSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   eventConfig?: RuntimeEventConfig;
   processConfig?: { entries: RuntimeProcessConfigEntry[] };
@@ -1084,7 +1085,7 @@ interface WindowMoveSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   eventConfig?: RuntimeEventConfig;
   processConfig?: { entries: RuntimeProcessConfigEntry[] };
@@ -1109,7 +1110,7 @@ interface WindowStateRequestSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1143,7 +1144,7 @@ interface StartCloseSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1177,7 +1178,7 @@ interface NativeInteractionSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1204,7 +1205,7 @@ interface EvaluateLayerEffectsSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1220,7 +1221,7 @@ interface EvaluatePopupEffectsSuccess {
   nextPollInMs?: number;
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1234,7 +1235,7 @@ interface LifecycleEnableSuccess {
   kind: "lifecycleEnable";
   displayConfig?: { outputs: DisplayConfigDraft };
   workspaceConfig?: WorkspaceConfigPayload;
-  keyBindingConfig?: { entries: RuntimeKeyBindingConfigEntry[] };
+  keyBindingConfig?: RuntimeKeyBindingConfig;
   pointerConfig?: RuntimePointerConfig;
   inputConfig?: { config: InputConfigDraft };
   eventConfig?: RuntimeEventConfig;
@@ -1310,6 +1311,11 @@ interface RuntimeKeyBindingConfigEntry {
   on: "press" | "release";
 }
 
+interface RuntimeKeyBindingConfig {
+  entries: RuntimeKeyBindingConfigEntry[];
+  builtin: { quit: boolean; reload: boolean };
+}
+
 interface RuntimePointerConfig {
   windowMoveModifier?: string;
 }
@@ -1337,11 +1343,8 @@ function pendingProcessActionsPayload():
   return actions.length > 0 ? actions : undefined;
 }
 
-function pendingKeyBindingConfigPayload():
-  { entries: RuntimeKeyBindingConfigEntry[] } | undefined {
-  const entries = takePendingKeyBindingConfig() as
-    RuntimeKeyBindingConfigEntry[] | undefined;
-  return entries ? { entries } : undefined;
+function pendingKeyBindingConfigPayload(): RuntimeKeyBindingConfig | undefined {
+  return takePendingKeyBindingConfig();
 }
 
 function pendingPointerConfigPayload(): RuntimePointerConfig | undefined {
@@ -1667,7 +1670,10 @@ async function main(configPath: string, embeddedBridge: EmbeddedRuntimeBridge) {
       beginInputConfigurationRegistration();
       beginPointerConfigRegistration();
       beginProcessConfigRegistration();
-      loadedConfig = (await import(moduleUrl).finally(() => {
+      loadedConfig = (await import(moduleUrl).catch((error) => {
+        discardBuiltinShortcuts();
+        throw error;
+      }).finally(() => {
         commitKeyBindingRegistration();
         commitOutputConfigurationRegistration();
         commitWorkspaceConfigurationRegistration();

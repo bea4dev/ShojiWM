@@ -152,6 +152,7 @@ pub(crate) struct Registry {
     pub render_gpu: Option<RenderGpuFn>,
     pub key_bindings: Vec<RuntimeKeyBindingEntry>,
     pub key_handlers: HashMap<String, Rc<dyn Fn()>>,
+    pub builtin_shortcuts: shojiwm_lib::runtime_key_binding::BuiltinShortcuts,
     pub window_move_modifier: Option<String>,
     pub window_resize_modifier: Option<String>,
     pub pointer_regions: Vec<shojiwm_lib::runtime_pointer_region::PointerRegionSpec>,
@@ -468,6 +469,7 @@ pub(crate) fn publish_pending() {
             messages.push(HostMessage::KeyBindings(
                 shojiwm_lib::runtime_key_binding::RuntimeKeyBindingConfigUpdate {
                     entries: registry.key_bindings.clone(),
+                    builtin: registry.builtin_shortcuts,
                 },
             ));
         }

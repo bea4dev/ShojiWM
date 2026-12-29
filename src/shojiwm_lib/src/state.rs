@@ -105,8 +105,8 @@ use crate::runtime_input::{
     snapshot_for_libinput_device,
 };
 use crate::runtime_key_binding::{
-    CompiledRuntimeKeyBinding, RuntimeKeyBindingConfigUpdate, RuntimeKeyBindingEntry,
-    compile_runtime_key_bindings,
+    BuiltinShortcuts, CompiledRuntimeKeyBinding, RuntimeKeyBindingConfigUpdate,
+    RuntimeKeyBindingEntry, compile_runtime_key_bindings,
 };
 use crate::runtime_pointer::{
     RuntimePointerConfigUpdate, RuntimePointerModifier, parse_runtime_pointer_modifier,
@@ -544,6 +544,7 @@ pub struct ShojiWM {
     pub runtime_pending_reap: Vec<Child>,
     pub runtime_key_binding_entries: BTreeMap<String, RuntimeKeyBindingEntry>,
     pub runtime_key_bindings: Vec<CompiledRuntimeKeyBinding>,
+    pub runtime_builtin_shortcuts: BuiltinShortcuts,
     /// The held `repeat` binding, if any (see `start_key_binding_repeat`).
     pub key_binding_repeat: Option<crate::input::KeyBindingRepeat>,
     /// The seat keyboard's (rate, delay), which smithay does not read back.
@@ -2091,6 +2092,7 @@ impl ShojiWM {
             runtime_pending_reap: Default::default(),
             runtime_key_binding_entries: Default::default(),
             runtime_key_bindings: Vec::new(),
+            runtime_builtin_shortcuts: BuiltinShortcuts::default(),
             key_binding_repeat: None,
             keyboard_repeat_info: (25, 200),
             runtime_window_move_modifier: None,
@@ -3320,6 +3322,15 @@ impl ShojiWM {
                     self.finish_source_pick(id, answer);
                 }
                 HostMessage::StartLocked => self.start_session_locked(),
+                // Both at a quiet point too, and `Quit` only once the loop runs: before that,
+                // it would miss the stop.
+                HostMessage::Quit => {
+                    self.loop_handle.insert_idle(|state| state.shutdown());
+                }
+                HostMessage::Reload => {
+                    self.loop_handle
+                        .insert_idle(|state| state.reload_decoration_runtime());
+                }
                 HostMessage::ClearColor(color) => self.set_clear_color(color),
                 HostMessage::BackgroundEffect(config) => {
                     if self.configured_background_effect != config {
@@ -4262,6 +4273,7 @@ impl ShojiWM {
         &mut self,
         update: RuntimeKeyBindingConfigUpdate,
     ) {
+        self.runtime_builtin_shortcuts = update.builtin;
         self.runtime_key_binding_entries = update
             .entries
             .into_iter()

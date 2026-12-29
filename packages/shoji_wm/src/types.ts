@@ -2578,6 +2578,23 @@ export interface KeyBindingOptions {
   inhibited?: boolean;
 }
 
+/** See {@link KeyBindingController.builtin}. */
+export interface BuiltinShortcuts {
+  /**
+   * `Super+Shift+Q`: quit ShojiWM, as {@link CompositorDefinition.quit} does.
+   * `Super+Shift+Q`: ShojiWM を終了します。
+   */
+  quit: boolean;
+  /**
+   * `Super+Shift+R`: load the config again, as
+   * {@link CompositorDefinition.reload} does. With this off, `shoji_wm --reload`
+   * is the way to apply a fix after a reload failed.
+   * `Super+Shift+R`: 設定を再読み込みします。無効にした場合、再読み込みに失敗した
+   * あとの修正は `shoji_wm --reload` で反映してください。
+   */
+  reload: boolean;
+}
+
 /**
  * Registers compositor-level keyboard, side-button and discrete mouse-wheel shortcuts.
  * コンポジターレベルのキーボード、サイドボタンおよびマウスホイールショートカットを登録します。
@@ -2613,6 +2630,24 @@ export interface KeyBindingOptions {
  * ```
  */
 export interface KeyBindingController {
+  /**
+   * The shortcuts built into the compositor. They are on unless set to
+   * `false`, and always on when no config could be loaded. One that is off is
+   * a key like any other: it reaches your bindings and the focused window.
+   * Assigning an object turns on whatever it leaves out.
+   * コンポジター本体に組み込まれたショートカットです。`false` にしない限り有効で、
+   * 設定を読み込めなかったときは必ず有効です。無効にしたキーは普通のキーになり、
+   * 自分のバインドやフォーカス中のウィンドウに届きます。オブジェクトを代入すると、
+   * 書かなかった項目は有効になります。
+   *
+   * @example Quit with another key / 別のキーで終了する
+   * ```ts
+   * COMPOSITOR.key.builtin = { quit: false, reload: true };
+   * COMPOSITOR.key.bind("quit", "Super+Ctrl+Q", () => COMPOSITOR.quit());
+   * ```
+   */
+  get builtin(): BuiltinShortcuts;
+  set builtin(value: Partial<BuiltinShortcuts>);
   /**
    * Register a keyboard, side-button or mouse-wheel shortcut. `id` must be unique;
    * registering the same id twice replaces the previous binding.
@@ -4210,6 +4245,26 @@ export interface CompositorDefinition {
    * ```
    */
   onDisable(listener: import("./events").RuntimeDisableListener): () => void;
+  /**
+   * Quit ShojiWM and everything running in it, like `shoji_wm --quit`. Call it
+   * from a handler: it throws while the config loads. For the built-in
+   * `Super+Shift+Q`, see `COMPOSITOR.key.builtin`.
+   * ShojiWM とその中で動いているものをすべて終了します（`shoji_wm --quit` と同じ）。
+   * ハンドラーから呼んでください。設定の読み込み中に呼ぶと例外になります。組み込みの
+   * `Super+Shift+Q` については `COMPOSITOR.key.builtin` を参照してください。
+   */
+  quit(): void;
+  /**
+   * Load the config again, like `shoji_wm --reload`. It happens shortly after
+   * the call, and the running config stays if the new one fails. Call it from
+   * a handler: it throws while the config loads. For the built-in
+   * `Super+Shift+R`, see `COMPOSITOR.key.builtin`.
+   * 設定を再読み込みします（`shoji_wm --reload` と同じ）。呼び出しの少しあとに行われ、
+   * 失敗した場合は今の設定が動き続けます。ハンドラーから呼んでください。設定の
+   * 読み込み中に呼ぶと例外になります。組み込みの `Super+Shift+R` については
+   * `COMPOSITOR.key.builtin` を参照してください。
+   */
+  reload(): void;
   preload: PreloadController;
   /**
    * Scene-graph effect assignments: background, per-window, per-layer, per-popup.

@@ -122,8 +122,9 @@ the scheme.
 
 ### System (built into the compositor)
 
-These are hard-wired in the compositor itself, not defined by the config — so
-they keep working even if your config is broken.
+These are part of the compositor itself, so they work even if it starts with a
+broken config. `COMPOSITOR.key.builtin` near the key bindings in `index.tsx` turns
+them off.
 
 | Shortcut | Action |
 | --- | --- |

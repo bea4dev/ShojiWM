@@ -232,6 +232,7 @@ import {
 } from "./pointer";
 import { INPUT_CONTROLLER, installInputDeviceChangeEmitter } from "./input";
 import { OUTPUT_CONTROLLER, installOutputChangeEmitter } from "./output";
+import { quitCompositor, reloadConfig } from "./control";
 import { POWER_CONTROLLER } from "./power";
 import { PORTAL_CONTROLLER } from "./portal";
 import { GPU_CONTROLLER } from "./gpu";
@@ -495,6 +496,7 @@ export {
   KEY_BINDING_CONTROLLER,
   beginKeyBindingRegistration,
   commitKeyBindingRegistration,
+  discardBuiltinShortcuts,
   installKeyBridge,
   invokeKeyBinding,
   takePendingKeyBindingConfig,
@@ -849,6 +851,7 @@ export type {
   StartupServiceSpec,
   ManagedProcessRestartPolicy,
   ManagedProcessReloadPolicy,
+  BuiltinShortcuts,
   KeyBindingController,
   KeyBindingOptions,
   KeyBindingEventPhase,
@@ -1236,6 +1239,8 @@ function createCompositorDefinition(): CompositorDefinition {
     onDisable(listener) {
       return this.event.onDisable(listener);
     },
+    quit: quitCompositor,
+    reload: reloadConfig,
     preload: PRELOAD_CONTROLLER,
     get effect(): import("./types").CompositorEffectController {
       return effects;

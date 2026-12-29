@@ -532,6 +532,12 @@ fn spawn(command: &str) {
 }
 
 fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) {
+    // Shortcuts built into the compositor; `false` turns one off.
+    COMPOSITOR.key.set_builtin(BuiltinShortcuts {
+        quit: true,   // Super+Shift+Q
+        reload: true, // Super+Shift+R
+    });
+
     COMPOSITOR.key.bind("terminal", "Super+T", || {
         COMPOSITOR.process.spawn(Command::exec(["kitty"]));
     });

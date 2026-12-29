@@ -33,7 +33,7 @@ use shojiwm_lib::{
     output_power::RuntimeOutputPowerRequest,
     runtime_api::HostMessage,
     runtime_input::{RuntimeInputConfig, RuntimeInputDeviceSnapshot},
-    runtime_key_binding::{RuntimeKeyBindingEntry, RuntimeKeyBindingPhase},
+    runtime_key_binding::{BuiltinShortcuts, RuntimeKeyBindingEntry, RuntimeKeyBindingPhase},
     runtime_process::{
         RuntimeProcessAction, RuntimeProcessEntry, RuntimeProcessLaunch,
         RuntimeProcessReloadPolicy, RuntimeProcessRestartPolicy, RuntimeProcessRunPolicy,
@@ -172,6 +172,18 @@ impl std::ops::Deref for GesturePinchEvent {
 }
 
 impl Compositor {
+    /// Quit ShojiWM and everything running in it, like `shoji_wm --quit`. For the built-in
+    /// `Super+Shift+Q`, see [`KeyController::set_builtin`].
+    pub fn quit(&self) {
+        runtime::send(HostMessage::Quit);
+    }
+
+    /// Reload, like `shoji_wm --reload`: runs what [`Self::on_reload`] registered. For the
+    /// built-in `Super+Shift+R`, see [`KeyController::set_builtin`].
+    pub fn reload(&self) {
+        runtime::send(HostMessage::Reload);
+    }
+
     /// Run once outputs and input devices are known.
     pub fn on_enable(&self, listener: impl Fn(&EnableEvent) + 'static) {
         with_registry(|registry| registry.listeners.enable.push(Rc::new(listener)));
@@ -570,6 +582,15 @@ impl KeyBindOptions {
 }
 
 impl KeyController {
+    /// Turn the shortcuts built into the compositor on or off. One that is off is a key like
+    /// any other: it reaches your bindings and the focused window.
+    pub fn set_builtin(&self, shortcuts: BuiltinShortcuts) {
+        with_registry(|registry| {
+            registry.builtin_shortcuts = shortcuts;
+            registry.pending.key_bindings = true;
+        });
+    }
+
     /// Whether the binding handler running now runs again because its key is
     /// held ([`KeyBindOptions::repeat`]). False for the press and outside a
     /// handler.

@@ -36,6 +36,7 @@ use crate::{
         InputGrabEventSnapshot, InputGrabStateSnapshot, RuntimeInputGrabState,
         RuntimeInputGrabUpdate,
     },
+    runtime_key_binding::BuiltinShortcut,
     ssd::{
         DecorationHitTestResult, DecorationInteractionKind, GestureSwipeEventSnapshot,
         GestureSwipePhaseSnapshot, LogicalPoint, PointerModifierStateSnapshot,
@@ -1433,17 +1434,16 @@ impl ShojiWM {
                                 let builtin = matches!(
                                     key_phase,
                                     crate::runtime_key_binding::RuntimeKeyBindingPhase::Press,
-                                ) && raw.is_some_and(|raw| {
-                                    let raw = raw.raw();
-                                    (modifiers.logo
-                                        && modifiers.shift
-                                        && !modifiers.ctrl
-                                        && !modifiers.alt
-                                        && (raw == keysyms::KEY_q || raw == keysyms::KEY_r))
-                                        || (modifiers.ctrl
-                                            && modifiers.alt
-                                            && (keysyms::KEY_F1..=keysyms::KEY_F12).contains(&raw))
-                                });
+                                ) && (data
+                                    .runtime_builtin_shortcuts
+                                    .find(modifiers, raw)
+                                    .is_some()
+                                    || (modifiers.ctrl
+                                        && modifiers.alt
+                                        && raw.is_some_and(|raw| {
+                                            (keysyms::KEY_F1..=keysyms::KEY_F12)
+                                                .contains(&raw.raw())
+                                        })));
                                 if !builtin {
                                     let released = matches!(
                                         key_phase,
@@ -1513,25 +1513,14 @@ impl ShojiWM {
                             if matches!(
                                 key_phase,
                                 crate::runtime_key_binding::RuntimeKeyBindingPhase::Press,
-                            ) && modifiers.logo
-                                && modifiers.shift
-                                && !modifiers.ctrl
-                                && !modifiers.alt
-                                && let Some(raw) = handle.raw_latin_sym_or_raw_current_sym()
-                                && raw.raw() == keysyms::KEY_q
+                            ) && let Some(shortcut) = data
+                                .runtime_builtin_shortcuts
+                                .find(modifiers, handle.raw_latin_sym_or_raw_current_sym())
                             {
-                                FilterResult::Intercept(KeyboardAction::Quit)
-                            } else if matches!(
-                                key_phase,
-                                crate::runtime_key_binding::RuntimeKeyBindingPhase::Press,
-                            ) && modifiers.logo
-                                && modifiers.shift
-                                && !modifiers.ctrl
-                                && !modifiers.alt
-                                && let Some(raw) = handle.raw_latin_sym_or_raw_current_sym()
-                                && raw.raw() == keysyms::KEY_r
-                            {
-                                FilterResult::Intercept(KeyboardAction::ReloadConfig)
+                                FilterResult::Intercept(match shortcut {
+                                    BuiltinShortcut::Quit => KeyboardAction::Quit,
+                                    BuiltinShortcut::Reload => KeyboardAction::ReloadConfig,
+                                })
                             } else if matches!(
                                 key_phase,
                                 crate::runtime_key_binding::RuntimeKeyBindingPhase::Press,

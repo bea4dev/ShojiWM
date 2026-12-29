@@ -191,20 +191,38 @@ COMPOSITOR.key.bind('launcher', 'Super+Space', () => {
 
 ### 終了とリロード
 
-`Super+Shift+Q`（終了）と `Super+Shift+R`（設定のリロード）はコンポジター組み込みで、
-設定が壊れていても常に使えます（ただし、クライアントが
-[キーボードを捕まえている](#キーボードを捕まえるクライアントinhibited)間は除きます）。同じ2つの操作はコマンドラインからも行えるので、
-ステータスバーやスクリプト、独自のキーバインドから呼び出せます。
+`Super+Shift+Q`（終了）と `Super+Shift+R`（設定のリロード）は、コンポジター本体に組み込まれて
+います。`COMPOSITOR.key.builtin` で無効にでき、同じ操作をハンドラーから行う
+`COMPOSITOR.quit()` と `COMPOSITOR.reload()` もあります。たとえば、別のキーで終了するには
+次のように書きます。
+
+```ts
+COMPOSITOR.key.builtin = {
+  quit: false, // Super+Shift+Q
+  reload: true, // Super+Shift+R
+};
+COMPOSITOR.key.bind('quit', 'Super+Ctrl+Q', () => COMPOSITOR.quit());
+```
+
+- `false` にしない限り、どちらも有効です。デフォルト設定では、見つけやすいように両方を
+  明示しています。
+- 無効にしたキーは普通のキーになり、自分のバインドやフォーカス中のウィンドウに届きます。
+- 起動時に設定を読み込めなかった場合は、どちらも有効です。
+- クライアントが[キーボードを捕まえている](#キーボードを捕まえるクライアントinhibited)間と、
+  ロック画面では使えません。[入力グラブ](#入力グラブ)中は、有効にしているものだけ使えます。
+- `reload: false` の場合、リロードに失敗すると今の設定が動き続けるため、無効のままです。
+  修正したあとは、端末で `shoji_wm --reload` を実行して反映してください。
+- `COMPOSITOR.quit()` と `COMPOSITOR.reload()` は、設定の読み込み中に呼ぶと例外になります。
+  ハンドラーから呼んでください。
+
+Rust では `COMPOSITOR.key.set_builtin(BuiltinShortcuts { .. })`、`COMPOSITOR.quit()`、
+`COMPOSITOR.reload()` です。
+
+同じ操作はコマンドラインからも行えるので、ステータスバーやスクリプトから呼び出せます。
 
 ```sh
 shoji_wm --quit     # または -q
 shoji_wm --reload   # または -r
-```
-
-```ts
-COMPOSITOR.key.bind('reload', 'Super+Ctrl+R', () => {
-  COMPOSITOR.process.spawn({command: ['shoji_wm', '--reload']});
-});
 ```
 
 コマンドは `SHOJIWM_SOCKET` が指すソケット経由で実行中のコンポジターに伝わります。

@@ -195,20 +195,40 @@ wheel. In Rust it is `KeyBindOptions::new().inhibited()`.
 ### Quit and reload
 
 `Super+Shift+Q` (quit) and `Super+Shift+R` (reload the config) are built into
-the compositor and always work, even while the config is broken (but not while
-a client [captures the keyboard](#clients-that-capture-the-keyboard-inhibited)). The same two
-actions are available from the command line, so a status bar, a script or a
-binding of your own can trigger them:
+the compositor. `COMPOSITOR.key.builtin` turns them off, and
+`COMPOSITOR.quit()` and `COMPOSITOR.reload()` do the same from a handler. To quit
+with another key, for example:
+
+```ts
+COMPOSITOR.key.builtin = {
+  quit: false, // Super+Shift+Q
+  reload: true, // Super+Shift+R
+};
+COMPOSITOR.key.bind('quit', 'Super+Ctrl+Q', () => COMPOSITOR.quit());
+```
+
+- Both are on unless set to `false`. The default config writes them out, so that
+  they are easy to find.
+- One that is off is a key like any other: it reaches your bindings and the
+  focused window.
+- If ShojiWM starts with a config that fails to load, both are on.
+- They do not work while a client
+  [captures the keyboard](#clients-that-capture-the-keyboard-inhibited), or on
+  the lock screen. During an [input grab](#input-grab), those that are on do.
+- With `reload: false`, a failed reload keeps the running config, and with it the
+  setting. Run `shoji_wm --reload` in a terminal to apply the fix.
+- `COMPOSITOR.quit()` and `COMPOSITOR.reload()` throw while the config loads. Call
+  them from a handler.
+
+In Rust these are `COMPOSITOR.key.set_builtin(BuiltinShortcuts { .. })`,
+`COMPOSITOR.quit()` and `COMPOSITOR.reload()`.
+
+Both actions are also available from the command line, so a status bar or a
+script can trigger them:
 
 ```sh
 shoji_wm --quit     # or -q
 shoji_wm --reload   # or -r
-```
-
-```ts
-COMPOSITOR.key.bind('reload', 'Super+Ctrl+R', () => {
-  COMPOSITOR.process.spawn({command: ['shoji_wm', '--reload']});
-});
 ```
 
 The command talks to the running compositor over the socket named by
