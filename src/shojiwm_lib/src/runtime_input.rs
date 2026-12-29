@@ -753,6 +753,11 @@ fn apply_custom_accel(device: &mut LibinputDevice, custom: Option<&RuntimeInputC
     }
 }
 
+/// `NoScroll` is 0 in libinput's bitmask of methods, so a device never lists it, but every device accepts it.
+fn scroll_method_supported(supported: &[ScrollMethod], method: ScrollMethod) -> bool {
+    method == ScrollMethod::NoScroll || supported.contains(&method)
+}
+
 fn apply_touchpad_config(device: &mut LibinputDevice, config: &RuntimeTouchpadInputConfig) {
     if let Some(enabled) = config.tap_to_click
         && device.config_tap_finger_count() > 0
@@ -789,7 +794,7 @@ fn apply_touchpad_config(device: &mut LibinputDevice, config: &RuntimeTouchpadIn
             RuntimeInputScrollMethod::Edge => ScrollMethod::Edge,
             RuntimeInputScrollMethod::OnButtonDown => ScrollMethod::OnButtonDown,
         };
-        if device.config_scroll_methods().contains(&method)
+        if scroll_method_supported(&device.config_scroll_methods(), method)
             && let Err(error) = device.config_scroll_set_method(method)
         {
             warn!(?error, "failed to apply scroll method");
@@ -814,6 +819,22 @@ impl ShojiWM {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod scroll_method_tests {
+    use super::*;
+
+    #[test]
+    fn no_scroll_applies_though_no_device_lists_it() {
+        let supported = [ScrollMethod::TwoFinger, ScrollMethod::Edge];
+        assert!(scroll_method_supported(&supported, ScrollMethod::NoScroll));
+        assert!(scroll_method_supported(&supported, ScrollMethod::TwoFinger));
+        assert!(!scroll_method_supported(
+            &supported,
+            ScrollMethod::OnButtonDown
+        ));
     }
 }
 
