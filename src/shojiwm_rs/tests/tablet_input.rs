@@ -33,8 +33,10 @@ thread_local! {
     static EVENTS: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
     /// The left button's presses and releases, and the drag's targets.
     static CLICKS: RefCell<Vec<Click>> = const { RefCell::new(Vec::new()) };
-    /// The serial of the last press.
+    /// The serial of the last press: the left button's, or the tip's down.
     static SERIAL: Cell<u32> = const { Cell::new(0) };
+    /// What the window decorations did.
+    static DECORATION: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static GRAB: Cell<Option<InputGrab>> = const { Cell::new(None) };
     static GRABBED_MOTION: RefCell<usize> = const { RefCell::new(0) };
     static GRABBED_CLICKS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
@@ -100,6 +102,39 @@ fn setup() {
     });
 }
 
+/// As `setup`, with a title bar above each window: a button at x 100 to 200
+/// and, elsewhere, a place to move the window by.
+fn setup_titled() {
+    COMPOSITOR.output.create(HeadlessOutputOptions {
+        width: 1024,
+        height: 768,
+        ..Default::default()
+    });
+    COMPOSITOR.window.composition(|window| {
+        let app_id = window.app_id();
+        let bar = Flex::row()
+            .style(Style::new().height(TITLE_BAR))
+            .child(Flex::row().style(Style::new().width(100.0).height(TITLE_BAR)))
+            .child(
+                Button::new()
+                    .style(Style::new().width(100.0).height(TITLE_BAR))
+                    .on_click(|| DECORATION.with_borrow_mut(|log| log.push("click".into()))),
+            );
+        ManagedWindow::new()
+            .rect(derive(move || {
+                let left = app_id.get().as_deref() == Some("a");
+                Rect::new(if left { 0.0 } else { 512.0 }, 0.0, 512.0, 768.0)
+            }))
+            .child(Flex::column().child(bar).child(ClientWindow::new()))
+    });
+    set_interval(1.0, || {});
+    COMPOSITOR.event.on_window_move(|_, event| {
+        DECORATION.with_borrow_mut(|log| log.push(format!("move {:?}", event.phase)));
+    });
+}
+
+const TITLE_BAR: f64 = 40.0;
+
 struct Desk {
     session: common::Session,
     seat: wl_seat::WlSeat,
@@ -111,15 +146,22 @@ struct Desk {
 
 impl Desk {
     fn new() -> Self {
+        Self::with(setup, true)
+    }
+
+    /// `tablet`: whether the client takes tablet input.
+    fn with(setup: fn(), tablet: bool) -> Self {
         let mut session = common::Session::new(setup);
         let a = session.map_toplevel_with_buffer("a", 512, 768);
         let b = session.map_toplevel_with_buffer("b", 512, 768);
         session.state.refresh_window_decorations().unwrap();
         let qh = session.queue.handle();
         let seat: wl_seat::WlSeat = session.bind("wl_seat", 1);
-        let tablets: zwp_tablet_manager_v2::ZwpTabletManagerV2 =
-            session.bind("zwp_tablet_manager_v2", 1);
-        tablets.get_tablet_seat(&seat, &qh, ());
+        if tablet {
+            let tablets: zwp_tablet_manager_v2::ZwpTabletManagerV2 =
+                session.bind("zwp_tablet_manager_v2", 1);
+            tablets.get_tablet_seat(&seat, &qh, ());
+        }
         seat.get_pointer(&qh, ());
         session
             .state
@@ -301,22 +343,41 @@ fn a_window_the_pen_comes_to_is_told_every_axis() {
 }
 
 #[test]
-fn a_stroke_keeps_the_pointer_on_its_window() {
+fn a_stroke_keeps_the_pen_on_its_window() {
     let mut desk = Desk::new();
     desk.pen_in(100.0, 100.0, 0.0);
     desk.pen_down(100.0, 100.0);
 
-    // The pointer follows the pen, but b does not get it.
+    // The pointer follows the pen, but b does not get the pen.
     let seen = desk.pen_to(600.0, 100.0);
     assert!(seen.contains(&Seen::Motion(600.0, 100.0)), "{seen:?}");
+    assert!(!seen.contains(&Seen::Enter(id(&desk.b))), "{seen:?}");
     assert_eq!(desk.pointer(), (600.0, 100.0));
-    assert_eq!(desk.pointer_focus(), Some(id(&desk.a)));
-    // Nor when the windows are looked at again, as every frame does.
+    // Nor the pointer, when the windows are looked at again, as every frame does.
     desk.session.state.refresh_window_decorations().unwrap();
-    assert_eq!(desk.pointer_focus(), Some(id(&desk.a)));
+    assert_eq!(desk.pointer_focus(), None);
 
     let seen = desk.pen_up(600.0, 100.0);
     assert!(seen.contains(&Seen::Enter(id(&desk.b))), "{seen:?}");
+    assert_eq!(desk.pointer_focus(), None);
+}
+
+#[test]
+fn a_client_that_takes_the_pen_does_not_get_the_pointer_too() {
+    let mut desk = Desk::new();
+    let seen = desk.pen_in(100.0, 100.0, 0.0);
+    assert_eq!(seen.first(), Some(&Seen::Enter(id(&desk.a))), "{seen:?}");
+    assert_eq!(desk.pointer_focus(), None);
+    desk.pen_to(600.0, 100.0);
+    assert_eq!(desk.pointer_focus(), None);
+
+    // The mouse takes the pointer back.
+    desk.mouse_to(610.0, 100.0);
+    assert_eq!(desk.pointer_focus(), Some(id(&desk.b)));
+    // And the pen's leaving gives it back.
+    desk.pen_to(620.0, 100.0);
+    assert_eq!(desk.pointer_focus(), None);
+    desk.pen_out();
     assert_eq!(desk.pointer_focus(), Some(id(&desk.b)));
 }
 
@@ -333,10 +394,26 @@ fn a_stroke_stays_on_its_output_when_the_mouse_moves_away() {
 }
 
 #[test]
-fn a_tap_is_a_click() {
+fn a_tap_focuses_its_window_and_is_no_second_click() {
     let mut desk = Desk::new();
     for (x, window) in [(100.0, desk.a.clone()), (600.0, desk.b.clone())] {
         desk.pen_in(x, 100.0, 0.0);
+        let seen = desk.pen_down(x, 100.0);
+        assert_eq!(seen.last(), Some(&Seen::Down));
+        assert_eq!(desk.keyboard_focus(), Some(id(&window)));
+        let seen = desk.pen_up(x, 100.0);
+        assert!(seen.contains(&Seen::Up), "{seen:?}");
+        assert_eq!(CLICKS.take(), []);
+        desk.pen_out();
+    }
+}
+
+#[test]
+fn a_tap_is_a_click_for_a_client_without_tablet_input() {
+    let mut desk = Desk::with(setup, false);
+    for (x, window) in [(100.0, desk.a.clone()), (600.0, desk.b.clone())] {
+        desk.pen_in(x, 100.0, 0.0);
+        assert_eq!(desk.pointer_focus(), Some(id(&window)));
         desk.pen_down(x, 100.0);
         assert_eq!(CLICKS.take(), [Click::Press]);
         assert_eq!(desk.keyboard_focus(), Some(id(&window)));
@@ -344,6 +421,23 @@ fn a_tap_is_a_click() {
         assert_eq!(CLICKS.take(), [Click::Release]);
         desk.pen_out();
     }
+    assert_eq!(EVENTS.take(), []);
+}
+
+#[test]
+fn the_tip_works_a_window_decoration() {
+    let mut desk = Desk::with(setup_titled, true);
+    desk.pen_in(150.0, 20.0, 0.0);
+    desk.pen_down(150.0, 20.0);
+    desk.pen_up(150.0, 20.0);
+    assert_eq!(DECORATION.take(), ["click"]);
+
+    desk.pen_to(50.0, 20.0);
+    desk.pen_down(50.0, 20.0);
+    desk.pen_to(60.0, 30.0);
+    desk.pen_up(60.0, 30.0);
+    assert_eq!(DECORATION.take(), ["move Start", "move Update", "move End"]);
+    assert_eq!(CLICKS.take(), []);
 }
 
 #[test]
@@ -413,7 +507,7 @@ fn a_lock_ends_the_stroke_and_hides_the_windows() {
     let _lock = desk.session.lock_session();
     let seen = desk.seen();
     assert!(seen.ends_with(&[Seen::Up, Seen::Leave]), "{seen:?}");
-    assert_eq!(CLICKS.take(), [Click::Press, Click::Release]);
+    assert_eq!(CLICKS.take(), []);
 
     assert_eq!(desk.pen_to(110.0, 100.0), []);
     assert_eq!(desk.pointer_focus(), None);
@@ -437,7 +531,7 @@ fn an_input_grab_takes_the_pen_from_the_windows() {
     let seen = desk.seen();
     assert!(seen.ends_with(&[Seen::Up, Seen::Leave]), "{seen:?}");
 
-    assert_eq!(CLICKS.take(), [Click::Press, Click::Release]);
+    assert_eq!(CLICKS.take(), []);
 
     let motions = GRABBED_MOTION.take();
     assert_eq!(desk.pen_to(600.0, 100.0), []);
@@ -542,7 +636,10 @@ impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, ()> for common::Client {
             Event::Motion { x, y } => Seen::Motion(x, y),
             Event::Pressure { pressure } => Seen::Pressure((pressure * 100).div_ceil(65535)),
             Event::Tilt { tilt_x, .. } => Seen::Tilt(tilt_x),
-            Event::Down { .. } => Seen::Down,
+            Event::Down { serial } => {
+                SERIAL.set(serial);
+                Seen::Down
+            }
             Event::Up => Seen::Up,
             _ => return,
         };

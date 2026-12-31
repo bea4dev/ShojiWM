@@ -48,7 +48,7 @@ use smithay::wayland::session_lock::{
     LockSurface, LockSurfaceConfigure, SessionLockHandler, SessionLockManagerState,
     SessionLocker,
 };
-use smithay::input::tablet::TabletSeatHandler;
+use smithay::input::tablet::{TabletSeatHandler, TabletSeatTrait};
 use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
@@ -1154,6 +1154,13 @@ impl WaylandDndGrabHandler for ShojiWM {
         type_: GrabType,
     ) {
         self.start_drag(source, icon, seat, serial, type_);
+    }
+
+    /// A client that takes tablet input starts a drag with the serial of the
+    /// tool's down.
+    fn tablet_tool_has_grab(&mut self, seat: &Seat<Self>, serial: Serial) -> bool {
+        seat.tablet_seat()
+            .with_tools(|tools| tools.values().any(|tool| tool.has_grab(serial)))
     }
 }
 

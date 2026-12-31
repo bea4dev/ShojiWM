@@ -69,15 +69,23 @@ pub(crate) struct TabletStroke {
     press: Option<TipPress>,
 }
 
-/// Who the tip's left button went to.
+/// What the tip's landing pressed, and waits for its lifting.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TipPress {
-    Client,
+    /// Only the tool's own down, to a client that takes tablet input.
+    Tablet,
+    /// The pointer's left button, through the mouse's button path.
+    Pointer,
+    /// A drag the client started with the tip, on the pointer's grab.
+    Drag,
     /// The config, by its input grab of this id.
     Config(u64),
 }
 
 const BTN_LEFT: u32 = 0x110;
+/// The device the left button a pen's tip stands in for is pressed on, for the
+/// presses a binding consumes.
+const TABLET_TIP_DEVICE_ID: &str = "tablet-tool-tip";
 
 /// A `repeat` key binding whose key is held down.
 pub struct KeyBindingRepeat {
@@ -583,9 +591,10 @@ impl ShojiWM {
     ) {
         let pointer = self.seat.get_pointer().unwrap();
         self.pointer_contents = self.pointer_contents_at(pos);
+        let focus = self.pointer_focus_for(self.pointer_contents.surface.clone());
         pointer.motion(
             self,
-            self.pointer_contents.surface.clone(),
+            focus,
             &MotionEvent {
                 location: pos,
                 serial,
@@ -1352,6 +1361,17 @@ impl ShojiWM {
         if !pointer_motion && !tablet_motion {
             self.flush_pointer_dispatch();
         }
+        // The mouse takes the pointer back from the pen, and with it the
+        // window the pen kept it from.
+        let mouse = pointer_motion
+            || matches!(
+                event,
+                InputEvent::PointerButton { .. } | InputEvent::PointerAxis { .. }
+            );
+        if mouse && self.tablet_pointer_tool.take().is_some() {
+            let time = self.input_grab_now_ms() as u32;
+            self.refresh_pointer_focus(time);
+        }
         self.process_input_event_inner(event);
         if pointer_motion || tablet {
             self.pump_pointer_dispatch();
@@ -1389,6 +1409,9 @@ impl ShojiWM {
                         let time = self.input_grab_now_ms() as u32;
                         for tool in tools {
                             self.end_tablet_stroke(&tool, time);
+                        }
+                        if self.tablet_pointer_tool.take().is_some() {
+                            self.refresh_pointer_focus(time);
                         }
                     }
                 }
@@ -1859,709 +1882,12 @@ impl ShojiWM {
                 self.request_redraw_for_pointer_motion();
             }
             InputEvent::PointerButton { event, .. } => {
-                let pointer = self.seat.get_pointer().unwrap();
-
-                let serial = SERIAL_COUNTER.next_serial();
-
-                let button = event.button_code();
-
-                let button_state = event.state();
-
-                let button_key = (event.device().id(), button);
-                // The client never saw the intercepted press; do not send its release,
-                // even if Super was released or the session was locked in between.
-                if button_state == ButtonState::Released
-                    && self.consumed_pointer_buttons.remove(&button_key)
-                {
-                    return;
-                }
-                if self.consumed_pointer_buttons.contains(&button_key) {
-                    return;
-                }
-
-                // A pointer button press cancels a pending modifier tap (e.g. Super+drag).
-                if matches!(button_state, ButtonState::Pressed) {
-                    self.modifier_tap.interrupt();
-                }
-
-                if pointer_button_debug_enabled() {
-                    debug!(
-                        button,
-                        state = ?button_state,
-                        pointer_location = ?pointer.current_location(),
-                        "pointer button event received"
-                    );
-                }
-                if button == 273 {
-                    self.note_right_click_button(
-                        matches!(button_state, ButtonState::Pressed),
-                        pointer.current_location(),
-                        "process-input-event",
-                    );
-                }
-                if button == 272 && button_state == ButtonState::Released {
-                    self.release_decoration_active_target();
-                }
-
-                if self.session_lock_active {
-                    self.forward_locked_pointer_button(
-                        button,
-                        button_state,
-                        serial,
-                        event.time_msec(),
-                    );
-                    return;
-                }
-                if self.runtime_input_grab.is_some() {
-                    self.input_grab_pointer_button(button, button_state, event.time_msec());
-                    // A grab can start while a button is held: a decoration's press handler
-                    // starts it. That press opened the pointer's implicit grab, and only the
-                    // release ends it; kept from the pointer, the release left it open, and the
-                    // next press was taken for a press of a button already down and lost. The
-                    // grab took the pointer's focus, so the release reaches no client.
-                    if button_state == ButtonState::Released && pointer.is_grabbed() {
-                        pointer.button(
-                            self,
-                            &ButtonEvent {
-                                button,
-                                state: button_state,
-                                serial,
-                                time: event.time_msec(),
-                            },
-                        );
-                        pointer.frame(self);
-                    }
-                    return;
-                }
-
-                if button_state == ButtonState::Pressed {
-                    let binding = self
-                        .runtime_key_bindings
-                        .iter()
-                        .find(|binding| {
-                            binding.matches_mouse_button(button, &self.current_keyboard_modifiers)
-                        })
-                        .map(|binding| (binding.id.clone(), binding.non_consuming));
-                    if let Some((binding_id, non_consuming)) = binding {
-                        if non_consuming {
-                            self.run_runtime_key_binding(&binding_id, false);
-                        } else {
-                            self.consumed_pointer_buttons.insert(button_key);
-                            self.run_runtime_key_binding(&binding_id, false);
-                            return;
-                        }
-                    }
-                }
-
-                // SSD `<Popup>`s hear about every press: anchors pressed
-                // (`trigger="click"`) and light dismiss of `Auto` popups.
-                if button_state == ButtonState::Pressed {
-                    self.handle_popup_press(pointer.current_location());
-                }
-
-                // A locked-pointer client already owns pointer focus. Re-running compositor hit
-                // testing before a button event can briefly change that focus while the client
-                // updates its surface tree, deactivating the lock and leaking one absolute move.
-                if self.active_pointer_lock_focus(&pointer).is_some() {
-                    pointer.button(
-                        self,
-                        &ButtonEvent {
-                            button,
-                            state: button_state,
-                            serial,
-                            time: event.time_msec(),
-                        },
-                    );
-                    pointer.frame(self);
-                    // The locked client will commit its visual response itself. Avoid submitting
-                    // an unchanged fullscreen frame before that commit.
-                    let _ = self.display_handle.flush_clients();
-                    return;
-                }
-
-                if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
-                    if unfocused_popup_focus_debug_enabled() && button == 273 {
-                        let pos = pointer.current_location();
-                        let keyboard_focus = self
-                            .seat
-                            .get_keyboard()
-                            .and_then(|keyboard| keyboard.current_focus())
-                            .map(|surface| surface.id().protocol_id());
-                        let transformed_window_under = self
-                            .window_under_transformed(LogicalPoint::new(
-                                pos.x.floor() as i32,
-                                pos.y.floor() as i32,
-                            ))
-                            .map(|(window, _)| {
-                                window
-                                    .toplevel()
-                                    .map(|toplevel| toplevel.wl_surface().id().protocol_id())
-                                    .unwrap_or_default()
-                            });
-                        let raw_window_under = self
-                            .raw_window_under(LogicalPoint::new(
-                                pos.x.floor() as i32,
-                                pos.y.floor() as i32,
-                            ))
-                            .map(|(window, _)| {
-                                window
-                                    .toplevel()
-                                    .map(|toplevel| toplevel.wl_surface().id().protocol_id())
-                                    .unwrap_or_default()
-                            });
-                        let layer_under = self.layer_surface_under(pos).map(|layer| {
-                            (
-                                layer.wl_surface().id().protocol_id(),
-                                layer.layer(),
-                                layer.cached_state().keyboard_interactivity,
-                            )
-                        });
-                        let pointer_target_before = self
-                            .surface_under(pos)
-                            .map(|(surface, origin)| (surface.id().protocol_id(), origin));
-                        debug!(
-                            button,
-                            pointer_location = ?pos,
-                            keyboard_focus_surface = ?keyboard_focus,
-                            transformed_window_under = ?transformed_window_under,
-                            raw_window_under = ?raw_window_under,
-                            layer_under = ?layer_under,
-                            pointer_target_before = ?pointer_target_before,
-                            "unfocused popup focus debug: pointer press pre-focus"
-                        );
-                    }
-                    self.pointer_contents = self.pointer_contents_at(pointer.current_location());
-                    let under = self.pointer_contents.surface.clone();
-                    self.log_stack_hit_debug(
-                        "button-press-before-motion",
-                        pointer.current_location(),
-                    );
-                    if layer_focus_debug_enabled() {
-                        debug!(
-                            pointer_location = ?pointer.current_location(),
-                            pointer_target_surface =
-                                under.as_ref().map(|(surface, _)| surface.id().protocol_id()),
-                            pointer_target_origin = ?under.as_ref().map(|(_, origin)| *origin),
-                            "pointer target before button dispatch"
-                        );
-                    }
-                    pointer.motion(
-                        self,
-                        under,
-                        &MotionEvent {
-                            location: pointer.current_location(),
-                            serial,
-                            time: event.time_msec(),
-                        },
-                    );
-                    pointer.frame(self);
-
-                    if layer_focus_debug_enabled() {
-                        let keyboard_focus = self
-                            .seat
-                            .get_keyboard()
-                            .and_then(|keyboard| keyboard.current_focus())
-                            .map(|surface| surface.id().protocol_id());
-                        debug!(
-                            pointer_location = ?pointer.current_location(),
-                            button,
-                            keyboard_focus_surface = ?keyboard_focus,
-                            layer_under = ?self.pointer_contents.layer.as_ref().and_then(|layer| {
-                                layer.can_receive_keyboard_focus().then(|| {
-                                    (
-                                        layer.wl_surface().id().protocol_id(),
-                                        layer.layer(),
-                                        layer.cached_state().keyboard_interactivity,
-                                    )
-                                })
-                            }),
-                            any_layer_under = ?self.pointer_contents.layer.as_ref().map(|layer| {
-                                (
-                                    layer.wl_surface().id().protocol_id(),
-                                    layer.layer(),
-                                    layer.cached_state().keyboard_interactivity,
-                                )
-                            }),
-                            "layer focus decision on pointer press"
-                        );
-                    }
-                    let layer_under_pointer = self.pointer_contents.layer.clone();
-                    let _ = self.refresh_window_decorations();
-                    // Runtime decoration refresh can change ManagedWindow zIndex
-                    // (for example createWindowStack().raise() on open/focus).
-                    // Recompute the pointer target before SSD hit-test gating;
-                    // otherwise pointer_allows_window_interaction can compare
-                    // the newly topmost decoration against a stale client
-                    // surface from the previously topmost window.
-                    self.pointer_contents = self.pointer_contents_at(pointer.current_location());
-                    self.log_stack_hit_debug(
-                        "button-press-after-refresh",
-                        pointer.current_location(),
-                    );
-                    self.update_decoration_hover_target(pointer.current_location());
-                    if button == 272 {
-                        self.press_decoration_active_target(pointer.current_location());
-                    }
-
-                    if button == 272
-                        && layer_under_pointer.is_none()
-                        && self.runtime_window_move_modifier.is_some_and(|modifier| {
-                            modifier.matches(&self.current_keyboard_modifiers)
-                        })
-                        && let Some(window) = self
-                            .window_under_transformed(LogicalPoint::new(
-                                pointer.current_location().x.floor() as i32,
-                                pointer.current_location().y.floor() as i32,
-                            ))
-                            .map(|(window, _)| window.clone())
-                        && self.pointer_allows_window_interaction(
-                            self.pointer_contents
-                                .surface
-                                .as_ref()
-                                .map(|(surface, _)| surface),
-                            &window,
-                        )
-                    {
-                        let focus_surface = self
-                            .pointer_contents
-                            .surface
-                            .as_ref()
-                            .map(|(surface, _)| surface.clone());
-                        let start_data = compositor_pointer_grab_start_data(
-                            self.pointer_contents.surface.clone(),
-                            button,
-                            pointer.current_location(),
-                        );
-                        self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
-
-                        if let Some(initial_window_location) = self.space.element_location(&window)
-                        {
-                            let initial_window_rect = smithay::utils::Rectangle::new(
-                                initial_window_location,
-                                window.geometry().size,
-                            );
-                            let initial_event_rect =
-                                self.managed_resize_initial_rect(&window, initial_window_rect);
-                            let mut grab = MoveSurfaceGrab::start(
-                                start_data,
-                                window,
-                                initial_window_location,
-                                initial_event_rect,
-                                WindowMoveSourceSnapshot::Modifier,
-                            );
-                            grab.notify_start(self);
-                            pointer.set_grab(
-                                self,
-                                grab,
-                                serial,
-                                smithay::input::pointer::Focus::Clear,
-                            );
-                        }
-
-                        pointer.frame(self);
-                        let _ = self.display_handle.flush_clients();
-                        self.schedule_redraw();
-                        return;
-                    }
-
-                    if button == 273
-                        && layer_under_pointer.is_none()
-                        && self.runtime_window_resize_modifier.is_some_and(|modifier| {
-                            modifier.matches(&self.current_keyboard_modifiers)
-                        })
-                        && let Some(window) = self
-                            .window_under_transformed(LogicalPoint::new(
-                                pointer.current_location().x.floor() as i32,
-                                pointer.current_location().y.floor() as i32,
-                            ))
-                            .map(|(window, _)| window.clone())
-                        && self.pointer_allows_window_interaction(
-                            self.pointer_contents
-                                .surface
-                                .as_ref()
-                                .map(|(surface, _)| surface),
-                            &window,
-                        )
-                    {
-                        let focus_surface = self
-                            .pointer_contents
-                            .surface
-                            .as_ref()
-                            .map(|(surface, _)| surface.clone());
-                        let start_data = compositor_pointer_grab_start_data(
-                            self.pointer_contents.surface.clone(),
-                            button,
-                            pointer.current_location(),
-                        );
-                        self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
-
-                        if let Some(initial_window_location) = self.space.element_location(&window)
-                        {
-                            let initial_window_size = window.geometry().size;
-                            let initial_window_rect = smithay::utils::Rectangle::new(
-                                initial_window_location,
-                                initial_window_size,
-                            );
-                            let initial_event_rect =
-                                self.managed_resize_initial_rect(&window, initial_window_rect);
-
-                            let pointer_loc = pointer.current_location();
-                            let window_rect = initial_window_rect;
-                            let center_x = window_rect.loc.x + window_rect.size.w / 2;
-                            let center_y = window_rect.loc.y + window_rect.size.h / 2;
-
-                            let mut edges = ResizeEdge::empty();
-                            if pointer_loc.x < center_x as f64 {
-                                edges |= ResizeEdge::LEFT;
-                            } else {
-                                edges |= ResizeEdge::RIGHT;
-                            }
-                            if pointer_loc.y < center_y as f64 {
-                                edges |= ResizeEdge::TOP;
-                            } else {
-                                edges |= ResizeEdge::BOTTOM;
-                            }
-
-                            if let Some(mut grab) = ResizeSurfaceGrab::start(
-                                start_data,
-                                window,
-                                edges,
-                                initial_window_rect,
-                                initial_event_rect,
-                                WindowResizeSourceSnapshot::Modifier,
-                            ) {
-                                grab.notify_start(self);
-                                pointer.set_grab(
-                                    self,
-                                    grab,
-                                    serial,
-                                    smithay::input::pointer::Focus::Clear,
-                                );
-                            }
-
-                            pointer.frame(self);
-                            let _ = self.display_handle.flush_clients();
-                            self.schedule_redraw();
-                            return;
-                        }
-                    }
-
-                    if layer_under_pointer.is_none()
-                        && let Some((window, hit)) =
-                            self.decoration_under(pointer.current_location())
-                        && self.pointer_allows_window_interaction(
-                            self.pointer_contents
-                                .surface
-                                .as_ref()
-                                .map(|(surface, _)| surface),
-                            &window,
-                        )
-                    {
-                        let focus_surface = self
-                            .pointer_contents
-                            .surface
-                            .as_ref()
-                            .map(|(surface, _)| surface.clone());
-                        // `onMiddleClick` takes the press the way a button's `onClick`
-                        // would: no click, move or resize below it runs as well.
-                        let hit = (button == 274)
-                            .then(|| {
-                                self.middle_click_handler_at(&window, pointer.current_location())
-                            })
-                            .flatten()
-                            .map(|handler| {
-                                DecorationHitTestResult::Action(WindowAction::RuntimeHandler(
-                                    handler,
-                                ))
-                            })
-                            .unwrap_or(hit);
-                        self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
-
-                        match hit {
-                            DecorationHitTestResult::Action(WindowAction::Close) => {
-                                pointer.button(
-                                    self,
-                                    &ButtonEvent {
-                                        button,
-                                        state: button_state,
-                                        serial,
-                                        time: event.time_msec(),
-                                    },
-                                );
-                                if let Err(error) =
-                                    crate::backend::capture_live_snapshot_for_close(self, &window)
-                                {
-                                    warn!(
-                                        ?error,
-                                        "failed to capture decorated window before close request"
-                                    );
-                                }
-                                if let Some(toplevel) = window.toplevel() {
-                                    toplevel.send_close();
-                                }
-                            }
-                            DecorationHitTestResult::Action(WindowAction::Maximize) => {
-                                pointer.button(
-                                    self,
-                                    &ButtonEvent {
-                                        button,
-                                        state: button_state,
-                                        serial,
-                                        time: event.time_msec(),
-                                    },
-                                );
-                                self.request_window_maximize(
-                                    &window,
-                                    true,
-                                    crate::ssd::WindowStateRequestSourceSnapshot::Api,
-                                );
-                            }
-                            DecorationHitTestResult::Action(WindowAction::Unmaximize) => {
-                                pointer.button(
-                                    self,
-                                    &ButtonEvent {
-                                        button,
-                                        state: button_state,
-                                        serial,
-                                        time: event.time_msec(),
-                                    },
-                                );
-                                self.request_window_maximize(
-                                    &window,
-                                    false,
-                                    crate::ssd::WindowStateRequestSourceSnapshot::Api,
-                                );
-                            }
-                            DecorationHitTestResult::Action(WindowAction::Minimize) => {
-                                pointer.button(
-                                    self,
-                                    &ButtonEvent {
-                                        button,
-                                        state: button_state,
-                                        serial,
-                                        time: event.time_msec(),
-                                    },
-                                );
-                                self.request_window_minimize(
-                                    &window,
-                                    true,
-                                    crate::ssd::WindowStateRequestSourceSnapshot::Api,
-                                );
-                            }
-                            DecorationHitTestResult::Action(WindowAction::RuntimeHandler(
-                                handler_id,
-                            )) => {
-                                pointer.button(
-                                    self,
-                                    &ButtonEvent {
-                                        button,
-                                        state: button_state,
-                                        serial,
-                                        time: event.time_msec(),
-                                    },
-                                );
-
-                                let window_id = self.snapshot_window(&window).id;
-                                let now_ms =
-                                    std::time::Duration::from(self.clock.now()).as_millis() as u64;
-                                self.sync_runtime_display_state();
-                                if let Ok(invocation) = self.config_runtime.invoke_handler(
-                                    &window_id,
-                                    &handler_id,
-                                    now_ms,
-                                ) {
-                                    self.drain_runtime_host_messages();
-                                    self.apply_runtime_handler_invocation(&window, &invocation);
-                                    // Applied whether or not the handler ran: see
-                                    // apply_runtime_handler_mutation.
-                                    self.apply_runtime_handler_mutation(invocation);
-                                }
-                            }
-                            DecorationHitTestResult::Move => {
-                                let start_data = compositor_pointer_grab_start_data(
-                                    self.pointer_contents.surface.clone(),
-                                    button,
-                                    pointer.current_location(),
-                                );
-                                if let Some(initial_window_location) =
-                                    self.space.element_location(&window)
-                                {
-                                    let initial_window_rect = smithay::utils::Rectangle::new(
-                                        initial_window_location,
-                                        window.geometry().size,
-                                    );
-                                    let initial_event_rect = self
-                                        .managed_resize_initial_rect(&window, initial_window_rect);
-                                    let mut grab = MoveSurfaceGrab::start(
-                                        start_data,
-                                        window,
-                                        initial_window_location,
-                                        initial_event_rect,
-                                        WindowMoveSourceSnapshot::Ssd,
-                                    );
-                                    grab.notify_start(self);
-                                    pointer.set_grab(
-                                        self,
-                                        grab,
-                                        serial,
-                                        smithay::input::pointer::Focus::Clear,
-                                    );
-                                }
-                            }
-                            DecorationHitTestResult::Resize(edges) => {
-                                let start_data = compositor_pointer_grab_start_data(
-                                    self.pointer_contents.surface.clone(),
-                                    button,
-                                    pointer.current_location(),
-                                );
-                                if let Some(initial_window_location) =
-                                    self.space.element_location(&window)
-                                {
-                                    let initial_window_size = window.geometry().size;
-                                    if let Some(toplevel) = window.toplevel() {
-                                        toplevel.with_pending_state(|state| {
-                                            state.states.set(
-                                                smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Resizing,
-                                            );
-                                        });
-                                        toplevel.send_pending_configure();
-                                    }
-
-                                    let initial_window_rect = smithay::utils::Rectangle::new(
-                                        initial_window_location,
-                                        initial_window_size,
-                                    );
-                                    let initial_event_rect = self
-                                        .managed_resize_initial_rect(&window, initial_window_rect);
-
-                                    if let Some(mut grab) = ResizeSurfaceGrab::start(
-                                        start_data,
-                                        window,
-                                        resize_edges_to_grab(edges),
-                                        initial_window_rect,
-                                        initial_event_rect,
-                                        WindowResizeSourceSnapshot::Ssd,
-                                    ) {
-                                        grab.notify_start(self);
-                                        pointer.set_grab(
-                                            self,
-                                            grab,
-                                            serial,
-                                            smithay::input::pointer::Focus::Clear,
-                                        );
-                                    }
-                                }
-                            }
-                            DecorationHitTestResult::ClientArea => {
-                                pointer.button(
-                                    self,
-                                    &ButtonEvent {
-                                        button,
-                                        state: button_state,
-                                        serial,
-                                        time: event.time_msec(),
-                                    },
-                                );
-                            }
-                            DecorationHitTestResult::Outside => {}
-                            DecorationHitTestResult::Popup => {}
-                        }
-
-                        pointer.frame(self);
-                        let _ = self.display_handle.flush_clients();
-                        self.schedule_redraw();
-                        return;
-                    } else if layer_under_pointer.is_none()
-                        && let Some((window, _loc)) = self
-                            .window_under_transformed(LogicalPoint::new(
-                                pointer.current_location().x.floor() as i32,
-                                pointer.current_location().y.floor() as i32,
-                            ))
-                            .map(|(w, _)| (w.clone(), ()))
-                        && self.pointer_allows_window_interaction(
-                            self.pointer_contents
-                                .surface
-                                .as_ref()
-                                .map(|(surface, _)| surface),
-                            &window,
-                        )
-                    {
-                        let focus_surface = self
-                            .pointer_contents
-                            .surface
-                            .as_ref()
-                            .map(|(surface, _)| surface.clone());
-                        self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
-                    } else if let Some(layer) = layer_under_pointer {
-                        if layer.can_receive_keyboard_focus() {
-                            self.focus_layer_surface_if_on_demand(Some(layer));
-                            self.update_keyboard_focus(serial);
-                        } else if layer_focus_debug_enabled() {
-                            debug!(
-                                layer_surface_id = layer.wl_surface().id().protocol_id(),
-                                layer = ?layer.layer(),
-                                keyboard_interactivity =
-                                    ?layer.cached_state().keyboard_interactivity,
-                                "leaving keyboard focus unchanged for non-interactive layer press"
-                            );
-                        }
-                    } else {
-                        self.focus_layer_surface_if_on_demand(None);
-                        self.update_keyboard_focus(serial);
-                    }
-
-                    if unfocused_popup_focus_debug_enabled() && button == 273 {
-                        let pos = pointer.current_location();
-                        let keyboard_focus = self
-                            .seat
-                            .get_keyboard()
-                            .and_then(|keyboard| keyboard.current_focus())
-                            .map(|surface| surface.id().protocol_id());
-                        let pointer_target_after = self
-                            .surface_under(pos)
-                            .map(|(surface, origin)| (surface.id().protocol_id(), origin));
-                        debug!(
-                            button,
-                            pointer_location = ?pos,
-                            keyboard_focus_surface = ?keyboard_focus,
-                            pointer_target_after = ?pointer_target_after,
-                            "unfocused popup focus debug: pointer press post-focus"
-                        );
-                    }
-                };
-
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button,
-                        state: button_state,
-                        serial,
-                        time: event.time_msec(),
-                    },
+                self.pointer_button_input(
+                    event.device().id(),
+                    event.button_code(),
+                    event.state(),
+                    event.time_msec(),
                 );
-                pointer.frame(self);
-                let _ = self.display_handle.flush_clients();
-                // Ensure the next redraw runs so frame callbacks flow to the clients that just
-                // received the button event. Without this, a button press on an idle surface
-                // (e.g. clicking a noctalia bar widget) does not trigger a render, so Quickshell
-                // can stall waiting for a wl_surface.frame callback before it even begins
-                // rendering the popup. Cursor motion has the same effect via the PointerMotion
-                // handler; doing it here keeps button and motion symmetric.
-                self.schedule_redraw();
-                if pointer_button_debug_enabled() {
-                    debug!(
-                        button,
-                        state = ?button_state,
-                        "pointer button forwarded and flushed"
-                    );
-                }
-                if crate::env_flag!("SHOJI_RIGHT_CLICK_TRACE") && button == 273 {
-                    debug!(
-                        state = ?button_state,
-                        pointer_location = ?pointer.current_location(),
-                        "right click trace: button forwarded and flushed"
-                    );
-                }
             }
             InputEvent::PointerAxis { event, .. } => {
                 let source = event.source();
@@ -2948,6 +2274,682 @@ impl ShojiWM {
         }
     }
 
+    /// A press or release of a pointer button: the mouse's, or the left button a pen's tip
+    /// stands in for. `device_id` keys the presses a binding consumed.
+    fn pointer_button_input(
+        &mut self,
+        device_id: String,
+        button: u32,
+        button_state: ButtonState,
+        time_msec: u32,
+    ) {
+        let pointer = self.seat.get_pointer().unwrap();
+
+        let serial = SERIAL_COUNTER.next_serial();
+
+        let button_key = (device_id, button);
+        // The client never saw the intercepted press; do not send its release,
+        // even if Super was released or the session was locked in between.
+        if button_state == ButtonState::Released
+            && self.consumed_pointer_buttons.remove(&button_key)
+        {
+            return;
+        }
+        if self.consumed_pointer_buttons.contains(&button_key) {
+            return;
+        }
+
+        // A pointer button press cancels a pending modifier tap (e.g. Super+drag).
+        if matches!(button_state, ButtonState::Pressed) {
+            self.modifier_tap.interrupt();
+        }
+
+        if pointer_button_debug_enabled() {
+            debug!(
+                button,
+                state = ?button_state,
+                pointer_location = ?pointer.current_location(),
+                "pointer button event received"
+            );
+        }
+        if button == 273 {
+            self.note_right_click_button(
+                matches!(button_state, ButtonState::Pressed),
+                pointer.current_location(),
+                "process-input-event",
+            );
+        }
+        if button == 272 && button_state == ButtonState::Released {
+            self.release_decoration_active_target();
+        }
+
+        if self.session_lock_active {
+            self.forward_locked_pointer_button(button, button_state, serial, time_msec);
+            return;
+        }
+        if self.runtime_input_grab.is_some() {
+            self.input_grab_pointer_button(button, button_state, time_msec);
+            // A grab can start while a button is held: a decoration's press handler
+            // starts it. That press opened the pointer's implicit grab, and only the
+            // release ends it; kept from the pointer, the release left it open, and the
+            // next press was taken for a press of a button already down and lost. The
+            // grab took the pointer's focus, so the release reaches no client.
+            if button_state == ButtonState::Released && pointer.is_grabbed() {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button,
+                        state: button_state,
+                        serial,
+                        time: time_msec,
+                    },
+                );
+                pointer.frame(self);
+            }
+            return;
+        }
+
+        if button_state == ButtonState::Pressed {
+            let binding = self
+                .runtime_key_bindings
+                .iter()
+                .find(|binding| {
+                    binding.matches_mouse_button(button, &self.current_keyboard_modifiers)
+                })
+                .map(|binding| (binding.id.clone(), binding.non_consuming));
+            if let Some((binding_id, non_consuming)) = binding {
+                if non_consuming {
+                    self.run_runtime_key_binding(&binding_id, false);
+                } else {
+                    self.consumed_pointer_buttons.insert(button_key);
+                    self.run_runtime_key_binding(&binding_id, false);
+                    return;
+                }
+            }
+        }
+
+        // SSD `<Popup>`s hear about every press: anchors pressed
+        // (`trigger="click"`) and light dismiss of `Auto` popups.
+        if button_state == ButtonState::Pressed {
+            self.handle_popup_press(pointer.current_location());
+        }
+
+        // A locked-pointer client already owns pointer focus. Re-running compositor hit
+        // testing before a button event can briefly change that focus while the client
+        // updates its surface tree, deactivating the lock and leaking one absolute move.
+        if self.active_pointer_lock_focus(&pointer).is_some() {
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    button,
+                    state: button_state,
+                    serial,
+                    time: time_msec,
+                },
+            );
+            pointer.frame(self);
+            // The locked client will commit its visual response itself. Avoid submitting
+            // an unchanged fullscreen frame before that commit.
+            let _ = self.display_handle.flush_clients();
+            return;
+        }
+
+        if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+            if unfocused_popup_focus_debug_enabled() && button == 273 {
+                let pos = pointer.current_location();
+                let keyboard_focus = self
+                    .seat
+                    .get_keyboard()
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .map(|surface| surface.id().protocol_id());
+                let transformed_window_under = self
+                    .window_under_transformed(LogicalPoint::new(
+                        pos.x.floor() as i32,
+                        pos.y.floor() as i32,
+                    ))
+                    .map(|(window, _)| {
+                        window
+                            .toplevel()
+                            .map(|toplevel| toplevel.wl_surface().id().protocol_id())
+                            .unwrap_or_default()
+                    });
+                let raw_window_under = self
+                    .raw_window_under(LogicalPoint::new(
+                        pos.x.floor() as i32,
+                        pos.y.floor() as i32,
+                    ))
+                    .map(|(window, _)| {
+                        window
+                            .toplevel()
+                            .map(|toplevel| toplevel.wl_surface().id().protocol_id())
+                            .unwrap_or_default()
+                    });
+                let layer_under = self.layer_surface_under(pos).map(|layer| {
+                    (
+                        layer.wl_surface().id().protocol_id(),
+                        layer.layer(),
+                        layer.cached_state().keyboard_interactivity,
+                    )
+                });
+                let pointer_target_before = self
+                    .surface_under(pos)
+                    .map(|(surface, origin)| (surface.id().protocol_id(), origin));
+                debug!(
+                    button,
+                    pointer_location = ?pos,
+                    keyboard_focus_surface = ?keyboard_focus,
+                    transformed_window_under = ?transformed_window_under,
+                    raw_window_under = ?raw_window_under,
+                    layer_under = ?layer_under,
+                    pointer_target_before = ?pointer_target_before,
+                    "unfocused popup focus debug: pointer press pre-focus"
+                );
+            }
+            self.pointer_contents = self.pointer_contents_at(pointer.current_location());
+            let under = self.pointer_contents.surface.clone();
+            self.log_stack_hit_debug("button-press-before-motion", pointer.current_location());
+            if layer_focus_debug_enabled() {
+                debug!(
+                    pointer_location = ?pointer.current_location(),
+                    pointer_target_surface =
+                        under.as_ref().map(|(surface, _)| surface.id().protocol_id()),
+                    pointer_target_origin = ?under.as_ref().map(|(_, origin)| *origin),
+                    "pointer target before button dispatch"
+                );
+            }
+            pointer.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location: pointer.current_location(),
+                    serial,
+                    time: time_msec,
+                },
+            );
+            pointer.frame(self);
+
+            if layer_focus_debug_enabled() {
+                let keyboard_focus = self
+                    .seat
+                    .get_keyboard()
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .map(|surface| surface.id().protocol_id());
+                debug!(
+                    pointer_location = ?pointer.current_location(),
+                    button,
+                    keyboard_focus_surface = ?keyboard_focus,
+                    layer_under = ?self.pointer_contents.layer.as_ref().and_then(|layer| {
+                        layer.can_receive_keyboard_focus().then(|| {
+                            (
+                                layer.wl_surface().id().protocol_id(),
+                                layer.layer(),
+                                layer.cached_state().keyboard_interactivity,
+                            )
+                        })
+                    }),
+                    any_layer_under = ?self.pointer_contents.layer.as_ref().map(|layer| {
+                        (
+                            layer.wl_surface().id().protocol_id(),
+                            layer.layer(),
+                            layer.cached_state().keyboard_interactivity,
+                        )
+                    }),
+                    "layer focus decision on pointer press"
+                );
+            }
+            let layer_under_pointer = self.pointer_contents.layer.clone();
+            let _ = self.refresh_window_decorations();
+            // Runtime decoration refresh can change ManagedWindow zIndex
+            // (for example createWindowStack().raise() on open/focus).
+            // Recompute the pointer target before SSD hit-test gating;
+            // otherwise pointer_allows_window_interaction can compare
+            // the newly topmost decoration against a stale client
+            // surface from the previously topmost window.
+            self.pointer_contents = self.pointer_contents_at(pointer.current_location());
+            self.log_stack_hit_debug("button-press-after-refresh", pointer.current_location());
+            self.update_decoration_hover_target(pointer.current_location());
+            if button == 272 {
+                self.press_decoration_active_target(pointer.current_location());
+            }
+
+            if button == 272
+                && layer_under_pointer.is_none()
+                && self
+                    .runtime_window_move_modifier
+                    .is_some_and(|modifier| modifier.matches(&self.current_keyboard_modifiers))
+                && let Some(window) = self
+                    .window_under_transformed(LogicalPoint::new(
+                        pointer.current_location().x.floor() as i32,
+                        pointer.current_location().y.floor() as i32,
+                    ))
+                    .map(|(window, _)| window.clone())
+                && self.pointer_allows_window_interaction(
+                    self.pointer_contents
+                        .surface
+                        .as_ref()
+                        .map(|(surface, _)| surface),
+                    &window,
+                )
+            {
+                let focus_surface = self
+                    .pointer_contents
+                    .surface
+                    .as_ref()
+                    .map(|(surface, _)| surface.clone());
+                let start_data = compositor_pointer_grab_start_data(
+                    self.pointer_contents.surface.clone(),
+                    button,
+                    pointer.current_location(),
+                );
+                self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
+
+                if let Some(initial_window_location) = self.space.element_location(&window) {
+                    let initial_window_rect = smithay::utils::Rectangle::new(
+                        initial_window_location,
+                        window.geometry().size,
+                    );
+                    let initial_event_rect =
+                        self.managed_resize_initial_rect(&window, initial_window_rect);
+                    let mut grab = MoveSurfaceGrab::start(
+                        start_data,
+                        window,
+                        initial_window_location,
+                        initial_event_rect,
+                        WindowMoveSourceSnapshot::Modifier,
+                    );
+                    grab.notify_start(self);
+                    pointer.set_grab(self, grab, serial, smithay::input::pointer::Focus::Clear);
+                }
+
+                pointer.frame(self);
+                let _ = self.display_handle.flush_clients();
+                self.schedule_redraw();
+                return;
+            }
+
+            if button == 273
+                && layer_under_pointer.is_none()
+                && self
+                    .runtime_window_resize_modifier
+                    .is_some_and(|modifier| modifier.matches(&self.current_keyboard_modifiers))
+                && let Some(window) = self
+                    .window_under_transformed(LogicalPoint::new(
+                        pointer.current_location().x.floor() as i32,
+                        pointer.current_location().y.floor() as i32,
+                    ))
+                    .map(|(window, _)| window.clone())
+                && self.pointer_allows_window_interaction(
+                    self.pointer_contents
+                        .surface
+                        .as_ref()
+                        .map(|(surface, _)| surface),
+                    &window,
+                )
+            {
+                let focus_surface = self
+                    .pointer_contents
+                    .surface
+                    .as_ref()
+                    .map(|(surface, _)| surface.clone());
+                let start_data = compositor_pointer_grab_start_data(
+                    self.pointer_contents.surface.clone(),
+                    button,
+                    pointer.current_location(),
+                );
+                self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
+
+                if let Some(initial_window_location) = self.space.element_location(&window) {
+                    let initial_window_size = window.geometry().size;
+                    let initial_window_rect = smithay::utils::Rectangle::new(
+                        initial_window_location,
+                        initial_window_size,
+                    );
+                    let initial_event_rect =
+                        self.managed_resize_initial_rect(&window, initial_window_rect);
+
+                    let pointer_loc = pointer.current_location();
+                    let window_rect = initial_window_rect;
+                    let center_x = window_rect.loc.x + window_rect.size.w / 2;
+                    let center_y = window_rect.loc.y + window_rect.size.h / 2;
+
+                    let mut edges = ResizeEdge::empty();
+                    if pointer_loc.x < center_x as f64 {
+                        edges |= ResizeEdge::LEFT;
+                    } else {
+                        edges |= ResizeEdge::RIGHT;
+                    }
+                    if pointer_loc.y < center_y as f64 {
+                        edges |= ResizeEdge::TOP;
+                    } else {
+                        edges |= ResizeEdge::BOTTOM;
+                    }
+
+                    if let Some(mut grab) = ResizeSurfaceGrab::start(
+                        start_data,
+                        window,
+                        edges,
+                        initial_window_rect,
+                        initial_event_rect,
+                        WindowResizeSourceSnapshot::Modifier,
+                    ) {
+                        grab.notify_start(self);
+                        pointer.set_grab(self, grab, serial, smithay::input::pointer::Focus::Clear);
+                    }
+
+                    pointer.frame(self);
+                    let _ = self.display_handle.flush_clients();
+                    self.schedule_redraw();
+                    return;
+                }
+            }
+
+            if layer_under_pointer.is_none()
+                && let Some((window, hit)) = self.decoration_under(pointer.current_location())
+                && self.pointer_allows_window_interaction(
+                    self.pointer_contents
+                        .surface
+                        .as_ref()
+                        .map(|(surface, _)| surface),
+                    &window,
+                )
+            {
+                let focus_surface = self
+                    .pointer_contents
+                    .surface
+                    .as_ref()
+                    .map(|(surface, _)| surface.clone());
+                // `onMiddleClick` takes the press the way a button's `onClick`
+                // would: no click, move or resize below it runs as well.
+                let hit = (button == 274)
+                    .then(|| self.middle_click_handler_at(&window, pointer.current_location()))
+                    .flatten()
+                    .map(|handler| {
+                        DecorationHitTestResult::Action(WindowAction::RuntimeHandler(handler))
+                    })
+                    .unwrap_or(hit);
+                self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
+
+                match hit {
+                    DecorationHitTestResult::Action(WindowAction::Close) => {
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state,
+                                serial,
+                                time: time_msec,
+                            },
+                        );
+                        if let Err(error) =
+                            crate::backend::capture_live_snapshot_for_close(self, &window)
+                        {
+                            warn!(
+                                ?error,
+                                "failed to capture decorated window before close request"
+                            );
+                        }
+                        if let Some(toplevel) = window.toplevel() {
+                            toplevel.send_close();
+                        }
+                    }
+                    DecorationHitTestResult::Action(WindowAction::Maximize) => {
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state,
+                                serial,
+                                time: time_msec,
+                            },
+                        );
+                        self.request_window_maximize(
+                            &window,
+                            true,
+                            crate::ssd::WindowStateRequestSourceSnapshot::Api,
+                        );
+                    }
+                    DecorationHitTestResult::Action(WindowAction::Unmaximize) => {
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state,
+                                serial,
+                                time: time_msec,
+                            },
+                        );
+                        self.request_window_maximize(
+                            &window,
+                            false,
+                            crate::ssd::WindowStateRequestSourceSnapshot::Api,
+                        );
+                    }
+                    DecorationHitTestResult::Action(WindowAction::Minimize) => {
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state,
+                                serial,
+                                time: time_msec,
+                            },
+                        );
+                        self.request_window_minimize(
+                            &window,
+                            true,
+                            crate::ssd::WindowStateRequestSourceSnapshot::Api,
+                        );
+                    }
+                    DecorationHitTestResult::Action(WindowAction::RuntimeHandler(handler_id)) => {
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state,
+                                serial,
+                                time: time_msec,
+                            },
+                        );
+
+                        let window_id = self.snapshot_window(&window).id;
+                        let now_ms = std::time::Duration::from(self.clock.now()).as_millis() as u64;
+                        self.sync_runtime_display_state();
+                        if let Ok(invocation) =
+                            self.config_runtime
+                                .invoke_handler(&window_id, &handler_id, now_ms)
+                        {
+                            self.drain_runtime_host_messages();
+                            self.apply_runtime_handler_invocation(&window, &invocation);
+                            // Applied whether or not the handler ran: see
+                            // apply_runtime_handler_mutation.
+                            self.apply_runtime_handler_mutation(invocation);
+                        }
+                    }
+                    DecorationHitTestResult::Move => {
+                        let start_data = compositor_pointer_grab_start_data(
+                            self.pointer_contents.surface.clone(),
+                            button,
+                            pointer.current_location(),
+                        );
+                        if let Some(initial_window_location) = self.space.element_location(&window)
+                        {
+                            let initial_window_rect = smithay::utils::Rectangle::new(
+                                initial_window_location,
+                                window.geometry().size,
+                            );
+                            let initial_event_rect =
+                                self.managed_resize_initial_rect(&window, initial_window_rect);
+                            let mut grab = MoveSurfaceGrab::start(
+                                start_data,
+                                window,
+                                initial_window_location,
+                                initial_event_rect,
+                                WindowMoveSourceSnapshot::Ssd,
+                            );
+                            grab.notify_start(self);
+                            pointer.set_grab(
+                                self,
+                                grab,
+                                serial,
+                                smithay::input::pointer::Focus::Clear,
+                            );
+                        }
+                    }
+                    DecorationHitTestResult::Resize(edges) => {
+                        let start_data = compositor_pointer_grab_start_data(
+                            self.pointer_contents.surface.clone(),
+                            button,
+                            pointer.current_location(),
+                        );
+                        if let Some(initial_window_location) = self.space.element_location(&window)
+                        {
+                            let initial_window_size = window.geometry().size;
+                            if let Some(toplevel) = window.toplevel() {
+                                toplevel.with_pending_state(|state| {
+                                    state.states.set(
+                                        smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Resizing,
+                                    );
+                                });
+                                toplevel.send_pending_configure();
+                            }
+
+                            let initial_window_rect = smithay::utils::Rectangle::new(
+                                initial_window_location,
+                                initial_window_size,
+                            );
+                            let initial_event_rect =
+                                self.managed_resize_initial_rect(&window, initial_window_rect);
+
+                            if let Some(mut grab) = ResizeSurfaceGrab::start(
+                                start_data,
+                                window,
+                                resize_edges_to_grab(edges),
+                                initial_window_rect,
+                                initial_event_rect,
+                                WindowResizeSourceSnapshot::Ssd,
+                            ) {
+                                grab.notify_start(self);
+                                pointer.set_grab(
+                                    self,
+                                    grab,
+                                    serial,
+                                    smithay::input::pointer::Focus::Clear,
+                                );
+                            }
+                        }
+                    }
+                    DecorationHitTestResult::ClientArea => {
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state: button_state,
+                                serial,
+                                time: time_msec,
+                            },
+                        );
+                    }
+                    DecorationHitTestResult::Outside => {}
+                    DecorationHitTestResult::Popup => {}
+                }
+
+                pointer.frame(self);
+                let _ = self.display_handle.flush_clients();
+                self.schedule_redraw();
+                return;
+            } else if layer_under_pointer.is_none()
+                && let Some((window, _loc)) = self
+                    .window_under_transformed(LogicalPoint::new(
+                        pointer.current_location().x.floor() as i32,
+                        pointer.current_location().y.floor() as i32,
+                    ))
+                    .map(|(w, _)| (w.clone(), ()))
+                && self.pointer_allows_window_interaction(
+                    self.pointer_contents
+                        .surface
+                        .as_ref()
+                        .map(|(surface, _)| surface),
+                    &window,
+                )
+            {
+                let focus_surface = self
+                    .pointer_contents
+                    .surface
+                    .as_ref()
+                    .map(|(surface, _)| surface.clone());
+                self.focus_window_at_surface(&window, focus_surface.as_ref(), serial);
+            } else if let Some(layer) = layer_under_pointer {
+                if layer.can_receive_keyboard_focus() {
+                    self.focus_layer_surface_if_on_demand(Some(layer));
+                    self.update_keyboard_focus(serial);
+                } else if layer_focus_debug_enabled() {
+                    debug!(
+                        layer_surface_id = layer.wl_surface().id().protocol_id(),
+                        layer = ?layer.layer(),
+                        keyboard_interactivity =
+                            ?layer.cached_state().keyboard_interactivity,
+                        "leaving keyboard focus unchanged for non-interactive layer press"
+                    );
+                }
+            } else {
+                self.focus_layer_surface_if_on_demand(None);
+                self.update_keyboard_focus(serial);
+            }
+
+            if unfocused_popup_focus_debug_enabled() && button == 273 {
+                let pos = pointer.current_location();
+                let keyboard_focus = self
+                    .seat
+                    .get_keyboard()
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .map(|surface| surface.id().protocol_id());
+                let pointer_target_after = self
+                    .surface_under(pos)
+                    .map(|(surface, origin)| (surface.id().protocol_id(), origin));
+                debug!(
+                    button,
+                    pointer_location = ?pos,
+                    keyboard_focus_surface = ?keyboard_focus,
+                    pointer_target_after = ?pointer_target_after,
+                    "unfocused popup focus debug: pointer press post-focus"
+                );
+            }
+        };
+
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button,
+                state: button_state,
+                serial,
+                time: time_msec,
+            },
+        );
+        pointer.frame(self);
+        let _ = self.display_handle.flush_clients();
+        // Ensure the next redraw runs so frame callbacks flow to the clients that just
+        // received the button event. Without this, a button press on an idle surface
+        // (e.g. clicking a noctalia bar widget) does not trigger a render, so Quickshell
+        // can stall waiting for a wl_surface.frame callback before it even begins
+        // rendering the popup. Cursor motion has the same effect via the PointerMotion
+        // handler; doing it here keeps button and motion symmetric.
+        self.schedule_redraw();
+        if pointer_button_debug_enabled() {
+            debug!(
+                button,
+                state = ?button_state,
+                "pointer button forwarded and flushed"
+            );
+        }
+        if crate::env_flag!("SHOJI_RIGHT_CLICK_TRACE") && button == 273 {
+            debug!(
+                state = ?button_state,
+                pointer_location = ?pointer.current_location(),
+                "right click trace: button forwarded and flushed"
+            );
+        }
+    }
+
     /// Maps the tablet's surface onto the output the pointer is on, so the pen
     /// never moves the pointer (and the focus following it) to another output.
     /// A stroke stays on the output it began on, wherever the mouse goes.
@@ -2998,6 +3000,7 @@ impl ShojiWM {
         if self.active_pointer_lock_focus(&pointer).is_some() {
             return;
         }
+        self.tablet_pointer_tool = Some(tool.clone());
         let previous_pos = pointer.current_location();
         if self.runtime_input_grab.is_some() {
             self.input_grab_pointer_motion(previous_pos, pos, time_msec);
@@ -3030,9 +3033,16 @@ impl ShojiWM {
                 .and_then(|(surface, _)| self.layer_surface_for_hit_surface(surface));
         }
         self.pointer_contents = contents;
+        // A grab (a drag, a move, a popup's) takes what is under the pen as it
+        // would under the mouse.
+        let focus = if pointer.is_grabbed() {
+            self.pointer_contents.surface.clone()
+        } else {
+            self.pointer_focus_for(self.pointer_contents.surface.clone())
+        };
         pointer.motion(
             self,
-            self.pointer_contents.surface.clone(),
+            focus,
             &MotionEvent {
                 location: pos,
                 serial,
@@ -3160,6 +3170,11 @@ impl ShojiWM {
                     tool.frame(self, time);
                 }
                 self.end_tablet_stroke(&descriptor, time);
+                // The pen no longer drives the pointer: its window gets the pointer back.
+                if self.tablet_pointer_tool.as_ref() == Some(&descriptor) {
+                    self.tablet_pointer_tool = None;
+                    self.refresh_pointer_focus(time);
+                }
             }
         }
     }
@@ -3196,7 +3211,7 @@ impl ShojiWM {
                 };
                 self.tablet_strokes.insert(descriptor.clone(), stroke);
                 if tool.is_some() {
-                    let press = self.press_tablet_tip(time);
+                    let press = self.press_tablet_tip(&descriptor, time);
                     if let Some(stroke) = self.tablet_strokes.get_mut(&descriptor) {
                         stroke.press = Some(press);
                     }
@@ -3232,31 +3247,62 @@ impl ShojiWM {
         tool.frame(self, time);
     }
 
-    /// The tip is the pointer's left button, too: toolkits such as Qt take pen
-    /// events only on a canvas, and wait for the button on theirs and in menus.
-    /// It focuses the window it is on, as a click does.
-    fn press_tablet_tip(&mut self, time_msec: u32) -> TipPress {
-        self.modifier_tap.interrupt();
-        let pointer = self.seat.get_pointer().unwrap();
-        let serial = SERIAL_COUNTER.next_serial();
-        if self.runtime_input_grab.is_none() && !self.session_lock_active && !pointer.is_grabbed() {
-            self.focus_under_tablet_tip(pointer.current_location(), serial);
-        }
+    /// What the tip's landing presses. A client that takes tablet input hears the
+    /// tool's own down, and only it: the left button too would make every tap a
+    /// second click and every stroke a second device's. Elsewhere the tip is the
+    /// left button, through the mouse's own path: a window's decoration, a
+    /// binding, a client without tablet input, and a grab of the pointer (a
+    /// popup's, which takes the press inside it and dismisses itself outside).
+    fn press_tablet_tip(&mut self, tool: &TabletToolDescriptor, time_msec: u32) -> TipPress {
         if let Some(grab_id) = self.runtime_input_grab.as_ref().map(|grab| grab.id) {
+            self.modifier_tap.interrupt();
             self.input_grab_pointer_button(BTN_LEFT, ButtonState::Pressed, time_msec);
             return TipPress::Config(grab_id);
         }
-        if self.session_lock_active {
-            self.forward_locked_pointer_button(BTN_LEFT, ButtonState::Pressed, serial, time_msec);
-        } else {
-            self.tablet_tip_button(ButtonState::Pressed, serial, time_msec);
+        let pointer = self.seat.get_pointer().unwrap();
+        let location = pointer.current_location();
+        let takes_tablet = self
+            .pointer_contents_at(location)
+            .surface
+            .is_some_and(|(surface, _)| self.tablet_client_accepts(tool, &surface));
+        if pointer.is_grabbed() || !takes_tablet {
+            self.pointer_button_input(
+                TABLET_TIP_DEVICE_ID.to_owned(),
+                BTN_LEFT,
+                ButtonState::Pressed,
+                time_msec,
+            );
+            return TipPress::Pointer;
         }
-        TipPress::Client
+        // Focused as a click focuses.
+        self.modifier_tap.interrupt();
+        let serial = SERIAL_COUNTER.next_serial();
+        if self.session_lock_active {
+            self.focus_session_lock_surface(serial);
+        } else {
+            self.focus_under_tablet_tip(location, serial);
+        }
+        TipPress::Tablet
     }
 
     fn release_tablet_tip(&mut self, press: TipPress, time_msec: u32) {
         match press {
-            TipPress::Client => {
+            TipPress::Tablet => {}
+            TipPress::Pointer => {
+                let key = (TABLET_TIP_DEVICE_ID.to_owned(), BTN_LEFT);
+                if self.runtime_input_grab.is_some() {
+                    // The grab began during the stroke and never saw its press:
+                    // only the pointer's implicit grab hears the release.
+                    if !self.consumed_pointer_buttons.remove(&key) {
+                        let serial = SERIAL_COUNTER.next_serial();
+                        self.tablet_tip_button(ButtonState::Released, serial, time_msec);
+                    }
+                } else {
+                    self.pointer_button_input(key.0, BTN_LEFT, ButtonState::Released, time_msec);
+                }
+            }
+            // The release drops what the drag carries.
+            TipPress::Drag => {
                 let serial = SERIAL_COUNTER.next_serial();
                 self.tablet_tip_button(ButtonState::Released, serial, time_msec);
             }
@@ -3271,6 +3317,54 @@ impl ShojiWM {
                 }
             }
         }
+    }
+
+    /// Whether the client of `surface` takes the input of tablet `tool` itself.
+    fn tablet_client_accepts(&self, tool: &TabletToolDescriptor, surface: &WlSurface) -> bool {
+        let Some(client) = surface.client() else {
+            return false;
+        };
+        self.seat
+            .tablet_seat()
+            .get_tool(tool)
+            .is_some_and(|tool| tool.client_tools(&client).next().is_some())
+    }
+
+    /// The pointer's focus for what is under it. While a pen drives the pointer,
+    /// a client that takes the pen's own events does not get the pointer too: it
+    /// would see each of them twice, from two devices.
+    pub(crate) fn pointer_focus_for(
+        &self,
+        under: Option<(WlSurface, Point<f64, Logical>)>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let Some(tool) = self.tablet_pointer_tool.as_ref() else {
+            return under;
+        };
+        under.filter(|(surface, _)| !self.tablet_client_accepts(tool, surface))
+    }
+
+    /// A client started a drag with the tip of the tool whose grab has
+    /// `serial`. The drag runs on the pointer, which the pen moves; the rest of
+    /// the stroke reaches no client, and the tip's release drops.
+    pub(crate) fn tablet_drag_start_data(
+        &mut self,
+        serial: Serial,
+    ) -> Option<PointerGrabStartData<ShojiWM>> {
+        let tool = self
+            .seat
+            .tablet_seat()
+            .with_tools(|tools| tools.values().find(|tool| tool.has_grab(serial)).cloned())?;
+        let start = tool.grab_start_data()?;
+        let stroke = self.tablet_strokes.get_mut(tool.descriptor())?;
+        stroke.surface = None;
+        stroke.press = Some(TipPress::Drag);
+        let time = self.input_grab_now_ms() as u32;
+        self.take_tablet_tool_from_client(&tool, time);
+        Some(PointerGrabStartData {
+            focus: start.focus,
+            button: BTN_LEFT,
+            location: start.location,
+        })
     }
 
     fn tablet_tip_button(&mut self, state: ButtonState, serial: Serial, time: u32) {
@@ -3328,23 +3422,7 @@ impl ShojiWM {
             .tablet_seat()
             .with_tools(|tools| tools.values().cloned().collect());
         for tool in tools {
-            let Some(location) = tool.current_location() else {
-                continue;
-            };
-            let serial = SERIAL_COUNTER.next_serial();
-            // Before the grab ends: its end goes back to what the last motion
-            // was over.
-            tool.motion(
-                self,
-                None,
-                &TabletMotionEvent {
-                    location,
-                    serial,
-                    time,
-                },
-            );
-            tool.unset_grab(self, serial, time);
-            tool.frame(self, time);
+            self.take_tablet_tool_from_client(&tool, time);
         }
         let presses: Vec<_> = self
             .tablet_strokes
@@ -3357,6 +3435,27 @@ impl ShojiWM {
         for press in presses {
             self.release_tablet_tip(press, time);
         }
+    }
+
+    /// Takes `tool` from the client it is over and ends its implicit grab.
+    fn take_tablet_tool_from_client(&mut self, tool: &TabletToolHandle<Self>, time: u32) {
+        let Some(location) = tool.current_location() else {
+            return;
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        // Before the grab ends: its end goes back to what the last motion
+        // was over.
+        tool.motion(
+            self,
+            None,
+            &TabletMotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        tool.unset_grab(self, serial, time);
+        tool.frame(self, time);
     }
 
     pub(crate) fn apply_runtime_window_actions(&mut self, actions: Vec<RuntimeWindowAction>) {
@@ -4619,15 +4718,16 @@ impl ShojiWM {
         // physical pointer motion.
         let changed = next_contents.surface != self.pointer_contents.surface;
         self.pointer_contents = next_contents;
-        let desired_focus = self
-            .pointer_contents
-            .surface
-            .as_ref()
-            .map(|(surface, _)| surface);
+        // A drag's grab takes the window under the pen as its target.
+        let under = if dragging {
+            self.pointer_contents.surface.clone()
+        } else {
+            self.pointer_focus_for(self.pointer_contents.surface.clone())
+        };
+        let desired_focus = under.as_ref().map(|(surface, _)| surface);
         // A drag's grab keeps the pointer itself unfocused.
         let stale = !dragging && pointer.current_focus().as_ref() != desired_focus;
         if changed || stale {
-            let under = self.pointer_contents.surface.clone();
             pointer.motion(
                 self,
                 under,

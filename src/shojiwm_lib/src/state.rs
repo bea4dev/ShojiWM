@@ -614,6 +614,9 @@ pub struct ShojiWM {
         smithay::backend::input::TabletToolDescriptor,
         crate::input::TabletStroke,
     >,
+    /// The pen that moved the pointer last, while it is in range and the mouse
+    /// has not moved the pointer since. See `pointer_focus_for`.
+    pub(crate) tablet_pointer_tool: Option<smithay::backend::input::TabletToolDescriptor>,
     pub modifier_tap: crate::modifier_tap::ModifierTapTracker,
     pub pending_tap_binding_ids: Vec<String>,
     /// A binding whose key the keyboard filter left to the client, run right
@@ -2146,6 +2149,7 @@ impl ShojiWM {
             num_lock: Default::default(),
             consumed_pointer_buttons: HashSet::new(),
             tablet_strokes: HashMap::new(),
+            tablet_pointer_tool: None,
             modifier_tap: Default::default(),
             pending_tap_binding_ids: Vec::new(),
             non_consuming_key_binding_id: None,
