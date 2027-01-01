@@ -11,8 +11,8 @@ members = [
 # The smithay fork, pinned once for every crate that uses it: bump the rev
 # here only, or two copies of smithay end up in one build.
 [workspace.dependencies]
-smithay = { git = "https://github.com/bea4dev/smithay.git", rev = "e1074d7e57012232dfa597ed2f81591672a6c40d" }
-smithay-drm-extras = { git = "https://github.com/bea4dev/smithay.git", rev = "e1074d7e57012232dfa597ed2f81591672a6c40d", default-features = false }
+smithay = { git = "https://github.com/bea4dev/smithay.git", rev = "88516f3e237d1915eebecc2f529838ebf1a6c954" }
+smithay-drm-extras = { git = "https://github.com/bea4dev/smithay.git", rev = "88516f3e237d1915eebecc2f529838ebf1a6c954", default-features = false }
 
 # Iteration profile for the edit-test loop: same optimization level, but
 # parallel codegen, no LTO, and incremental rebuilds. Runtime perf is close

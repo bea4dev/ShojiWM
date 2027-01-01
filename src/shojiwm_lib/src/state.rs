@@ -609,6 +609,14 @@ pub struct ShojiWM {
     /// `keyboard.numLock`: the startup state and its state file.
     pub num_lock: crate::num_lock::NumLockState,
     pub consumed_pointer_buttons: HashSet<(String, u32)>,
+    /// The strokes being drawn, by the tablet tool that draws them.
+    pub(crate) tablet_strokes: HashMap<
+        smithay::backend::input::TabletToolDescriptor,
+        crate::input::TabletStroke,
+    >,
+    /// The pen that moved the pointer last, while it is in range and the mouse
+    /// has not moved the pointer since. See `pointer_focus_for`.
+    pub(crate) tablet_pointer_tool: Option<smithay::backend::input::TabletToolDescriptor>,
     pub modifier_tap: crate::modifier_tap::ModifierTapTracker,
     pub pending_tap_binding_ids: Vec<String>,
     /// A binding whose key the keyboard filter left to the client, run right
@@ -876,9 +884,13 @@ impl ShojiWM {
     }
 
     pub fn pointer_contents_at(&self, pos: Point<f64, Logical>) -> PointerContents {
-        let surface = self
-            .session_lock_surface_under(pos)
-            .or_else(|| self.surface_under(pos));
+        // Behind the lock there is nothing to hit, also on an output the locker
+        // has no surface for.
+        let surface = if self.session_lock_active {
+            self.session_lock_surface_under(pos)
+        } else {
+            self.surface_under(pos)
+        };
         let layer = surface
             .as_ref()
             .and_then(|(surface, _)| self.layer_surface_for_hit_surface(surface));
@@ -927,6 +939,9 @@ impl ShojiWM {
     /// updates the copy `lock_scene` keeps for the runtime threads (unlock
     /// overlay creation), which must never disagree with it.
     pub(crate) fn set_session_lock_active(&mut self, active: bool) {
+        if active {
+            self.take_tablet_tools_from_clients();
+        }
         self.session_lock_active = active;
         crate::backend::lock_scene::set_locked(active);
         // The releases of the keys down now go to the locker.
@@ -1826,6 +1841,8 @@ impl ShojiWM {
         RelativePointerManagerState::new::<Self>(&dh);
         PointerGesturesState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
+        // Graphics tablets (Wacom and the like) reach clients through zwp_tablet_v2.
+        smithay::wayland::tablet_manager::TabletManagerState::new::<Self>(&dh);
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);
@@ -2131,6 +2148,8 @@ impl ShojiWM {
             current_keyboard_modifiers: ModifiersState::default(),
             num_lock: Default::default(),
             consumed_pointer_buttons: HashSet::new(),
+            tablet_strokes: HashMap::new(),
+            tablet_pointer_tool: None,
             modifier_tap: Default::default(),
             pending_tap_binding_ids: Vec::new(),
             non_consuming_key_binding_id: None,

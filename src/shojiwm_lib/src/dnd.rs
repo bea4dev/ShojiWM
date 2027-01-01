@@ -637,16 +637,18 @@ impl ShojiWM {
         serial: Serial,
         grab_type: GrabType,
     ) {
-        let GrabType::Pointer = grab_type else {
-            // The seat has no touch capability, so this does not happen.
-            source.cancel();
-            return;
-        };
         let Some(pointer) = seat.get_pointer() else {
             source.cancel();
             return;
         };
-        let Some(start_data) = pointer.grab_start_data() else {
+        let start_data = match grab_type {
+            GrabType::Pointer => pointer.grab_start_data(),
+            // A pen's drag runs on the pointer, which the pen moves.
+            GrabType::TabletTool => self.tablet_drag_start_data(serial),
+            // The seat has no touch capability, so this does not happen.
+            GrabType::Touch => None,
+        };
+        let Some(start_data) = start_data else {
             source.cancel();
             return;
         };
