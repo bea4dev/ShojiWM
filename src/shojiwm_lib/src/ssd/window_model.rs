@@ -607,6 +607,8 @@ pub struct WaylandOutputSnapshot {
     pub serial: Option<String>,
     pub connector: Option<String>,
     pub enabled: bool,
+    /// Current mode size, after `transform`: a 90 or 270 degree rotation swaps
+    /// width and height relative to `available_modes`.
     pub resolution: Option<OutputModeSnapshot>,
     pub position: OutputPositionSnapshot,
     pub scale: f64,

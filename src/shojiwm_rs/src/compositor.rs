@@ -1245,6 +1245,7 @@ pub struct OutputPowerOptions {
     pub wake_on_input: bool,
 }
 
+/// The snapshot's resolution is in the output's rotated orientation already.
 pub(crate) fn output_logical_rect(output: &WaylandOutputSnapshot) -> Option<Rect> {
     let resolution = output.resolution?;
     let scale = if output.scale > 0.0 {
@@ -1252,20 +1253,11 @@ pub(crate) fn output_logical_rect(output: &WaylandOutputSnapshot) -> Option<Rect
     } else {
         1.0
     };
-    let (width, height) = match output.transform {
-        shojiwm_lib::ssd::OutputTransformSnapshot::Rotate90
-        | shojiwm_lib::ssd::OutputTransformSnapshot::Rotate270
-        | shojiwm_lib::ssd::OutputTransformSnapshot::Flipped90
-        | shojiwm_lib::ssd::OutputTransformSnapshot::Flipped270 => {
-            (resolution.height, resolution.width)
-        }
-        _ => (resolution.width, resolution.height),
-    };
     Some(Rect::new(
         output.position.x as f64,
         output.position.y as f64,
-        width as f64 / scale,
-        height as f64 / scale,
+        resolution.width as f64 / scale,
+        resolution.height as f64 / scale,
     ))
 }
 
