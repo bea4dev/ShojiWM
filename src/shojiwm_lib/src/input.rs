@@ -602,6 +602,7 @@ impl ShojiWM {
             },
         );
         pointer.frame(self);
+        self.record_cursor_position(pos);
         self.update_cursor_capture_sessions();
         self.schedule_redraw();
     }
@@ -724,6 +725,18 @@ impl ShojiWM {
         }
     }
 
+    /// Keep `COMPOSITOR.cursor.getPosition` at where the cursor is. For every
+    /// motion, also the ones the config hears nothing else about.
+    fn record_cursor_position(&self, pos: Point<f64, Logical>) {
+        self.config_runtime
+            .host()
+            .set_cursor_position(crate::cursor::CursorPositionSnapshot {
+                x: pos.x,
+                y: pos.y,
+                output_name: self.output_at_point(pos).map(|output| output.name()),
+            });
+    }
+
     /// Report `defineRegion` transitions caused by this motion. `push` is the
     /// part of the motion the output layout clamp discarded.
     fn update_pointer_regions(
@@ -736,13 +749,7 @@ impl ShojiWM {
             PointerRegionEventSnapshot, PointerRegionMotion, PointerRegionOutput,
         };
 
-        self.config_runtime
-            .host()
-            .set_cursor_position(crate::cursor::CursorPositionSnapshot {
-                x: pos.x,
-                y: pos.y,
-                output_name: self.output_at_point(pos).map(|output| output.name()),
-            });
+        self.record_cursor_position(pos);
         if self.pointer_regions.is_empty() {
             return;
         }
@@ -971,6 +978,7 @@ impl ShojiWM {
                 },
             );
             pointer.frame(self);
+            self.record_cursor_position(pos);
             self.request_redraw_for_pointer_motion();
             return;
         }
@@ -1185,6 +1193,8 @@ impl ShojiWM {
             },
         );
         pointer.frame(self);
+        // Before the config hears of it: its handler may ask.
+        self.record_cursor_position(pos);
         let (position, output_name) = self.input_grab_pointer_point();
         self.dispatch_input_grab_event(InputGrabEventSnapshot::PointerMotion {
             position,

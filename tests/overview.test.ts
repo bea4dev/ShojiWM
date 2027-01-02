@@ -623,6 +623,61 @@ test("a tile picked with the keys comes in at the side it is on", () => {
   near(left(e), TILE_RIGHT);
 });
 
+test("the cursor goes along only to what the keys picked", () => {
+  const { overview, windows, open, closed, clickAt, left } = tiledOverview();
+  const [a, , c, d, e] = windows;
+  let cursor = { x: 0, y: 0 };
+  let warps = 0;
+  const bridge = globalThis as Record<string, unknown>;
+  bridge.__SHOJI_CURSOR_POSITION__ = () => cursor;
+  bridge.__SHOJI_CURSOR_SET_POSITION__ = (to: typeof cursor) => {
+    warps += Math.hypot(to.x - cursor.x, to.y - cursor.y) > 0 ? 1 : 0;
+    cursor = to;
+  };
+  const fourFingersDown = () => {
+    for (const [phase, y, speed] of [["begin", 0, 0], ["update", 200, 900], ["end", 200, 900]] as const) {
+      send({ kind: "swipe", event: swipe(phase, 4, y, speed) });
+    }
+  };
+  try {
+    // Each at the other side of the screen than the cursor.
+    cursor = { x: 1800, y: 100 };
+    clickAt(c, 0.9);
+    near(left(c), TILE_LEFT);
+    assert.equal(warps, 0, "a click");
+
+    open();
+    const at = drawn(overview).window(d);
+    assert.ok(at);
+    send({ kind: "pointerMotion", position: { x: at.x + 50, y: at.y }, delta: { x: 1, y: 0 } });
+    fourFingersDown();
+    closed();
+    near(left(d), TILE_LEFT);
+    assert.equal(warps, 0, "hovered, then four fingers");
+
+    open();
+    fourFingersDown();
+    closed();
+    assert.ok(focused.has(d.id));
+    assert.equal(warps, 0, "nothing picked");
+
+    clickAt(a, 0.1);
+    open();
+    cursor = { x: 100, y: 500 };
+    for (let i = 0; i < 4; i++) {
+      press("Right");
+    }
+    press("Return");
+    closed();
+    near(left(e), TILE_RIGHT);
+    assert.equal(warps, 1, "the keys");
+    near(cursor.x, TILE_RIGHT + 300);
+  } finally {
+    delete bridge.__SHOJI_CURSOR_POSITION__;
+    delete bridge.__SHOJI_CURSOR_SET_POSITION__;
+  }
+});
+
 test("a pinch zooms about the cursor and all the way in enters", () => {
   const { overview, active } = openOverview();
   // On the second workspace.

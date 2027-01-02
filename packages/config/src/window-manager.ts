@@ -565,6 +565,13 @@ export class HybridWindowManager {
   private pointerFocusHeldUntil = 0;
   private pointerRepickToken = 0;
   /**
+   * After a pick that left the cursor where it was: the window that got the
+   * keyboard, and the one the cursor turned out to be over (`null` until it
+   * moves). See `leaveCursorBeside`.
+   */
+  private pickedBesideCursor: { picked: string; over: string | null } | null =
+    null;
+  /**
    * Keyboard navigation (the tile focus and move keys, moving a window to
    * another workspace, switching workspaces) takes the cursor to the window it
    * lands on, as Hyprland does. See `warpCursorToWindow`.
@@ -627,7 +634,10 @@ export class HybridWindowManager {
     this.currentMonitor = event.outputName ?? this.currentMonitor;
     this.lastPointerPosition = event.position;
     this.lastPointerTarget = event.target;
-    if (Date.now() >= this.pointerFocusHeldUntil) {
+    if (
+      Date.now() >= this.pointerFocusHeldUntil &&
+      !this.isOverWindowBesidePick(event.target)
+    ) {
       this.focusWindowAtPointerTarget(event.target, event.outputName);
     }
   }
@@ -1110,6 +1120,9 @@ export class HybridWindowManager {
   public onFocus(window: WaylandWindow, focused: boolean) {
     const workspace = this.findWorkspaceForWindow(window);
     if (focused) {
+      if (this.pickedBesideCursor?.picked !== window.id) {
+        this.pickedBesideCursor = null;
+      }
       this.windowStack.raise(window);
       if (this.shouldDeferFocusLayoutForInitialOpen(window, workspace)) {
         this.applyWorkspaceStackPolicy(workspace);
@@ -2135,6 +2148,7 @@ export class HybridWindowManager {
     if (!this.warpCursorOnKeyboardFocus || !window) {
       return;
     }
+    this.pickedBesideCursor = null;
     this.pointerFocusHeldUntil = Date.now() + TILE_ANIMATION_DURATION;
     const rect = snapshotManagedRect(window.state[WINDOW_STATE_RECT]());
     const bounds = this.monitorFullRect(workspace.monitor);
@@ -2168,6 +2182,35 @@ export class HybridWindowManager {
       x: read(shown.x) + read(shown.width) / 2,
       y: read(shown.y) + read(shown.height) / 2,
     });
+  }
+
+  /**
+   * The other way round, for a window picked with the pointer: the cursor
+   * stays under the hand, wherever the window ends up. What happens to be under
+   * it then was not pointed at, so it does not take focus from the picked
+   * window until the cursor has left it once. Nothing may put the cursor
+   * anywhere here: where it was last seen can be from before the caller's grab.
+   */
+  private leaveCursorBeside(window: WaylandWindow) {
+    this.pickedBesideCursor = { picked: window.id, over: null };
+    // A warp from before the pick does not get its second go either.
+    this.pointerRepickToken += 1;
+  }
+
+  /** Whether the cursor is still over what `leaveCursorBeside` left it on. */
+  private isOverWindowBesidePick(target: PointerMoveEvent["target"]): boolean {
+    const pick = this.pickedBesideCursor;
+    if (!pick) {
+      return false;
+    }
+    if (target.kind === "window" && target.windowId !== pick.picked) {
+      pick.over ??= target.windowId;
+      if (pick.over === target.windowId) {
+        return true;
+      }
+    }
+    this.pickedBesideCursor = null;
+    return false;
   }
 
   private warpCursorTo(point: PointerMoveEvent["position"]) {
@@ -2644,9 +2687,14 @@ export class HybridWindowManager {
       /**
        * Where a tiled workspace scrolls to; the middle by default. With the
        * others the cursor goes along when it would end up beside the window,
-       * as focus follows it there.
+       * as focus follows it there; see `leaveCursor`.
        */
       pan?: TilePan;
+      /**
+       * The window was picked with the pointer: the cursor stays where it is,
+       * and what is under it takes no focus until the cursor has left it once.
+       */
+      leaveCursor?: boolean;
     } = {},
   ): boolean {
     const window = this.findWindowById(windowId);
@@ -2697,15 +2745,17 @@ export class HybridWindowManager {
 
     // Focus last so it overrides switchWorkspaceTo's focusActiveWindow().
     window.focus();
-    if (
-      workspace.isTiled &&
-      workspace.shouldTile(window) &&
-      (options.pan ?? "center") !== "center"
-    ) {
+    const warpCursor =
+      workspace.shouldTile(window) && (options.pan ?? "center") !== "center";
+    if (workspace.isTiled && (options.leaveCursor || warpCursor)) {
       // The caller may have held the pointer in a grab until now.
       this.lastPointerPosition =
         COMPOSITOR.cursor.getPosition() ?? this.lastPointerPosition;
-      this.warpCursorToWindow(workspace, window);
+      if (options.leaveCursor) {
+        this.leaveCursorBeside(window);
+      } else {
+        this.warpCursorToWindow(workspace, window);
+      }
     }
     return true;
   }

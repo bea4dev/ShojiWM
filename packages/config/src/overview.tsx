@@ -9,7 +9,8 @@
  *   the picked window.
  * - `Return` / `Space` or a click goes there (a tile ends up at the left or the
  *   right of the screen, with the clicked spot closest to its middle); `Escape`, `Super+O` or a click
- *   beside the workspaces goes back to where it was opened.
+ *   beside the workspaces goes back to where it was opened. The cursor goes along
+ *   only to what the keys picked.
  * - Two or three fingers move the view, a pinch zooms about the cursor (all
  *   the way in enters that workspace), four fingers down goes to the picked
  *   window. The wheel picks like the arrow keys.
@@ -1045,7 +1046,10 @@ export function createOverview(options: OverviewOptions): Overview {
       session.aim = session.selected;
       const before = new Map(shownWindows(row).map((window) => [window.id, rectOf(window)]));
       if (window) {
-        wm.activateWindowById(window.id, { instant: true, pan: panOf(target) });
+        // The cursor goes along only to what the keys picked: under the hand it
+        // would jump.
+        const byKeys = target.clickedAt === undefined && session.byKeys.target === 1;
+        wm.activateWindowById(window.id, { instant: true, pan: panOf(target), leaveCursor: !byKeys });
       } else {
         wm.switchWorkspaceTo(session.output, row.workspace.index, { instant: true });
       }

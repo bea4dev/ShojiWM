@@ -100,7 +100,9 @@ the right of the screen: with a click, so that the clicked spot is closest to th
 middle (click where two tiles meet to see both), with the keys, next to a
 neighbor if both fit. A maximized one is in the middle. A frame shows what
 will be on the screen; it changes sides as the pointer moves along a window. While
-picking with the keys, a fainter frame shows the picked window. As the view moves
+picking with the keys, a fainter frame shows the picked window. The cursor goes along to
+a window picked with the keys; with the pointer it stays where it is, and the window it
+is then over takes no focus until the cursor has left it once. As the view moves
 away, what was out of sight comes in one after another, from the middle of the
 screen outwards.
 

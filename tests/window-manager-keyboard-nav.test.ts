@@ -412,6 +412,43 @@ test("the cursor goes along to a tile that ends up elsewhere", () => {
   assert.equal(warps.length, 0);
 });
 
+test("a tile picked with the pointer leaves the cursor where it is, and keeps the keyboard", () => {
+  const later: (() => void)[] = [];
+  const { setTimeout } = globalThis;
+  globalThis.setTimeout = ((run: () => void) => later.push(run)) as never;
+  const [a, b, c] = row(4);
+  const pick = (window: WaylandWindow, pan: TilePan) => {
+    warps.length = 0;
+    wm.activateWindowById(window.id, { instant: true, pan, leaveCursor: true });
+    // Nor is it put down again later, as after a warp: nobody moved it.
+    later.splice(0).forEach((run) => run());
+    assert.deepEqual(warps, []);
+  };
+  // b comes in at the left, and the cursor is over c, at the right.
+  pointerTo(1200, 500, "DP-1", c.id);
+  pick(b, { clickedAt: 0.9 });
+  assert.deepEqual([place(b)[0], place(c)[0]], [AT_LEFT, AT_RIGHT]);
+  pointerTo(1210, 500, "DP-1", c.id);
+  pointerTo(1300, 500, "DP-1", c.id);
+  assert.equal(focused(), b.id);
+  // Once it has left c, focus follows it as ever.
+  pointerTo(800, 500, "DP-1");
+  pointerTo(1200, 500, "DP-1", c.id);
+  assert.equal(focused(), c.id);
+  // Over the picked one: from there on, too.
+  pick(b, "beside");
+  pointerTo(400, 500, "DP-1", b.id);
+  pointerTo(1200, 500, "DP-1", c.id);
+  assert.equal(focused(), c.id);
+  // And when the keyboard went elsewhere by itself.
+  pick(b, { clickedAt: 0.9 });
+  pointerTo(1200, 500, "DP-1", c.id);
+  setFocus(a.id);
+  pointerTo(1210, 500, "DP-1", c.id);
+  assert.equal(focused(), c.id);
+  globalThis.setTimeout = setTimeout;
+});
+
 test("Super+H halves the screen between the two tiles nearest its middle", () => {
   const [a, b, c, d] = row(4);
   for (const window of [a, b, c, d]) {
